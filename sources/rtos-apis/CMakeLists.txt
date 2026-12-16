@@ -29,17 +29,45 @@ message (VERBOSE "Processing 'tests/sources/rtos-apis/'...")
 
 # -----------------------------------------------------------------------------
 
-# The source code for the RTOS APIs test.
+if (CMAKE_VERSION VERSION_LESS 3.20)
+  message (
+    FATAL_ERROR
+      "micro-os-plus-micro-os-plus-iii-tests requires CMake 3.20 or later;"
+      "found ${CMAKE_VERSION}"
+  )
+endif ()
+
+# -----------------------------------------------------------------------------
 
 # https://cmake.org/cmake/help/v3.20/command/add_library.html?highlight=interface#interface-libraries
+# Interface libraries are the main targets, which consumers (like embedded
+# applications) link against. It defines the public API and properties of the
+# library; sources are propagated to and compiled by each consumer.
+
 # Visibility keywords: PRIVATE applies to the target itself; INTERFACE passes
 # properties up to targets that link against it; PUBLIC does both.
-add_library (test-rtos-apis-interface INTERFACE EXCLUDE_FROM_ALL)
 
-target_include_directories (test-rtos-apis-interface INTERFACE "include")
+# -----------------------------------------------------------------------------
+
+# The source code for the RTOS APIs test.
+
+# The XCDL definitions are split into two libraries, one public and one private.
+
+# The public part.
+add_library (test-rtos-apis-public-interface INTERFACE EXCLUDE_FROM_ALL)
+
+target_include_directories (test-rtos-apis-public-interface INTERFACE "include")
+
+target_link_libraries (
+  test-rtos-apis-public-interface
+  INTERFACE "micro-os-plus-iii-public-interface"
+)
+
+# The private part.
+add_library (test-rtos-apis-private-interface INTERFACE EXCLUDE_FROM_ALL)
 
 target_sources (
-  test-rtos-apis-interface
+  test-rtos-apis-private-interface
   INTERFACE "src/main.cpp"
             "src/test-c-api.c"
             "src/test-chan-fatfs.cpp"
@@ -51,9 +79,19 @@ target_sources (
             "src/instrumentation-config.cpp"
 )
 
+# The full interface library.
+add_library (test-rtos-apis-interface INTERFACE EXCLUDE_FROM_ALL)
+
+target_link_libraries (
+  test-rtos-apis-interface INTERFACE test-rtos-apis-public-interface
+                                     test-rtos-apis-private-interface
+)
+
 target_link_libraries (test-rtos-apis-interface INTERFACE "micro-os-plus::iii")
 
 if (COMMAND xpack_display_target_lists)
+  xpack_display_target_lists (test-rtos-apis-public-interface)
+  xpack_display_target_lists (test-rtos-apis-private-interface)
   xpack_display_target_lists (test-rtos-apis-interface)
 endif ()
 

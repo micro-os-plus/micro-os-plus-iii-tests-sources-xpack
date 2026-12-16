@@ -29,17 +29,55 @@ message (VERBOSE "Processing 'tests/sources/mutex-stress/'...")
 
 # -----------------------------------------------------------------------------
 
-# The source code for a mutex stress test.
+if (CMAKE_VERSION VERSION_LESS 3.20)
+  message (
+    FATAL_ERROR
+      "micro-os-plus-micro-os-plus-iii-tests requires CMake 3.20 or later;"
+      "found ${CMAKE_VERSION}"
+  )
+endif ()
+
+# -----------------------------------------------------------------------------
 
 # https://cmake.org/cmake/help/v3.20/command/add_library.html?highlight=interface#interface-libraries
+# Interface libraries are the main targets, which consumers (like embedded
+# applications) link against. It defines the public API and properties of the
+# library; sources are propagated to and compiled by each consumer.
+
 # Visibility keywords: PRIVATE applies to the target itself; INTERFACE passes
 # properties up to targets that link against it; PUBLIC does both.
-add_library (test-mutex-stress-interface INTERFACE EXCLUDE_FROM_ALL)
 
-target_include_directories (test-mutex-stress-interface INTERFACE "include")
+# -----------------------------------------------------------------------------
+
+# The source code for a mutex stress test.
+
+# The XCDL definitions are split into two libraries, one public and one private.
+
+# The public part.
+add_library (test-mutex-stress-public-interface INTERFACE EXCLUDE_FROM_ALL)
+
+target_include_directories (
+  test-mutex-stress-public-interface INTERFACE "include"
+)
+
+target_link_libraries (
+  test-mutex-stress-public-interface
+  INTERFACE "micro-os-plus-iii-public-interface"
+)
+
+# The private part.
+add_library (test-mutex-stress-private-interface INTERFACE EXCLUDE_FROM_ALL)
 
 target_sources (
-  test-mutex-stress-interface INTERFACE "src/main.cpp" "src/test.cpp"
+  test-mutex-stress-private-interface INTERFACE "src/main.cpp" "src/test.cpp"
+)
+
+# The full interface library.
+add_library (test-mutex-stress-interface INTERFACE EXCLUDE_FROM_ALL)
+
+target_link_libraries (
+  test-mutex-stress-interface INTERFACE test-mutex-stress-public-interface
+                                        test-mutex-stress-private-interface
 )
 
 target_link_libraries (
@@ -47,6 +85,8 @@ target_link_libraries (
 )
 
 if (COMMAND xpack_display_target_lists)
+  xpack_display_target_lists (test-mutex-stress-public-interface)
+  xpack_display_target_lists (test-mutex-stress-private-interface)
   xpack_display_target_lists (test-mutex-stress-interface)
 endif ()
 

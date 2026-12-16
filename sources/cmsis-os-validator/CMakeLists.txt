@@ -29,15 +29,56 @@ message (VERBOSE "Processing 'tests/sources/cmsis-os-validator/'...")
 
 # -----------------------------------------------------------------------------
 
-# The configuration for the Arm CMSIS RTOS validator test.
+if (CMAKE_VERSION VERSION_LESS 3.20)
+  message (
+    FATAL_ERROR
+      "micro-os-plus-micro-os-plus-iii-tests requires CMake 3.20 or later;"
+      "found ${CMAKE_VERSION}"
+  )
+endif ()
+
+# -----------------------------------------------------------------------------
 
 # https://cmake.org/cmake/help/v3.20/command/add_library.html?highlight=interface#interface-libraries
+# Interface libraries are the main targets, which consumers (like embedded
+# applications) link against. It defines the public API and properties of the
+# library; sources are propagated to and compiled by each consumer.
+
 # Visibility keywords: PRIVATE applies to the target itself; INTERFACE passes
 # properties up to targets that link against it; PUBLIC does both.
-add_library (test-cmsis-os-validator-interface INTERFACE EXCLUDE_FROM_ALL)
+
+# -----------------------------------------------------------------------------
+
+# The configuration for the Arm CMSIS RTOS validator test.
+
+# The XCDL definitions are split into two libraries, one public and one private.
+
+# The public part.
+add_library (
+  test-cmsis-os-validator-public-interface INTERFACE EXCLUDE_FROM_ALL
+)
 
 target_include_directories (
-  test-cmsis-os-validator-interface INTERFACE "include"
+  test-cmsis-os-validator-public-interface INTERFACE "include"
+)
+
+target_link_libraries (
+  test-cmsis-os-validator-public-interface
+  INTERFACE "micro-os-plus-iii-public-interface"
+)
+
+# The private part.
+add_library (
+  test-cmsis-os-validator-private-interface INTERFACE EXCLUDE_FROM_ALL
+)
+
+# The full interface library.
+add_library (test-cmsis-os-validator-interface INTERFACE EXCLUDE_FROM_ALL)
+
+target_link_libraries (
+  test-cmsis-os-validator-interface
+  INTERFACE test-cmsis-os-validator-public-interface
+            test-cmsis-os-validator-private-interface
 )
 
 target_link_libraries (
@@ -45,6 +86,8 @@ target_link_libraries (
 )
 
 if (COMMAND xpack_display_target_lists)
+  xpack_display_target_lists (test-cmsis-os-validator-public-interface)
+  xpack_display_target_lists (test-cmsis-os-validator-private-interface)
   xpack_display_target_lists (test-cmsis-os-validator-interface)
 endif ()
 

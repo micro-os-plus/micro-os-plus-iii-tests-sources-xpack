@@ -29,23 +29,61 @@ message (VERBOSE "Processing 'tests/sources/unit/'...")
 
 # -----------------------------------------------------------------------------
 
-# The source code for the unit tests.
+if (CMAKE_VERSION VERSION_LESS 3.20)
+  message (
+    FATAL_ERROR
+      "micro-os-plus-micro-os-plus-iii-tests requires CMake 3.20 or later;"
+      "found ${CMAKE_VERSION}"
+  )
+endif ()
+
+# -----------------------------------------------------------------------------
 
 # https://cmake.org/cmake/help/v3.20/command/add_library.html?highlight=interface#interface-libraries
+# Interface libraries are the main targets, which consumers (like embedded
+# applications) link against. It defines the public API and properties of the
+# library; sources are propagated to and compiled by each consumer.
+
 # Visibility keywords: PRIVATE applies to the target itself; INTERFACE passes
 # properties up to targets that link against it; PUBLIC does both.
-add_library (test-unit-interface INTERFACE EXCLUDE_FROM_ALL)
 
-target_include_directories (test-unit-interface INTERFACE "include")
+# -----------------------------------------------------------------------------
+
+# The source code for the unit tests.
+
+# The XCDL definitions are split into two libraries, one public and one private.
+
+# The public part.
+add_library (test-unit-public-interface INTERFACE EXCLUDE_FROM_ALL)
+
+target_include_directories (test-unit-public-interface INTERFACE "include")
+
+target_link_libraries (
+  test-unit-public-interface INTERFACE "micro-os-plus-iii-public-interface"
+)
+
+# The private part.
+add_library (test-unit-private-interface INTERFACE EXCLUDE_FROM_ALL)
 
 target_sources (
-  test-unit-interface INTERFACE "src/main.cpp" "src/test-c-api.c"
-                                "src/test-memory.cpp" "src/test-rtos.cpp"
+  test-unit-private-interface
+  INTERFACE "src/main.cpp" "src/test-c-api.c" "src/test-memory.cpp"
+            "src/test-rtos.cpp"
+)
+
+# The full interface library.
+add_library (test-unit-interface INTERFACE EXCLUDE_FROM_ALL)
+
+target_link_libraries (
+  test-unit-interface INTERFACE test-unit-public-interface
+                                test-unit-private-interface
 )
 
 target_link_libraries (test-unit-interface INTERFACE "micro-os-plus::iii")
 
 if (COMMAND xpack_display_target_lists)
+  xpack_display_target_lists (test-unit-public-interface)
+  xpack_display_target_lists (test-unit-private-interface)
   xpack_display_target_lists (test-unit-interface)
 endif ()
 
