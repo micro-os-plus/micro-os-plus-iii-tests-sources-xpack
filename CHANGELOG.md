@@ -6,8 +6,17 @@ Please check
 [GitHub](https://github.com/micro-os-plus/micro-os-plus-iii-tests-xpack/issues)
 and close existing issues and pull requests.
 
+## 2026-12-16
+
+- bde9e9c regenerate top commons
+- b5f886f split the test libraries in public and private
+- d878643 .claude: describe the project and its tests
+- 66c22d2 regenerate top commons
+
 ## 2026-12-11
 
+- 50e0530 CHANGELOG: prepare v1.1.0
+- 2f20b2d README-MAINTAINER.md: update the release procedure
 - b4576ba update the copyright notices to 2026
 - abf6be6 package.json: add the formatter actions
 
