@@ -18,7 +18,7 @@
         "src/test-rtos.cpp"
       ],
       "dependencies": [
-        "micro-os-plus.iii"
+        "micro-os-plus.iii.rtos"
       ]
     }
   ]

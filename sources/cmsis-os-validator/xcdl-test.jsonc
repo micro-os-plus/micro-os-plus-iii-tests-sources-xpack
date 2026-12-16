@@ -13,7 +13,7 @@
       ],
       "sourceFiles": [],
       "dependencies": [
-        "micro-os-plus.iii"
+        "micro-os-plus.iii.rtos"
       ]
     }
   ]

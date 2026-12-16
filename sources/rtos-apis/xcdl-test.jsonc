@@ -23,7 +23,7 @@
         "src/instrumentation-config.cpp"
       ],
       "dependencies": [
-        "micro-os-plus.iii"
+        "micro-os-plus.iii.rtos"
       ]
     }
   ]

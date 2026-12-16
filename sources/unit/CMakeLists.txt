@@ -32,7 +32,7 @@ message (VERBOSE "Processing 'sources/unit/'...")
 if (CMAKE_VERSION VERSION_LESS 3.20)
   message (
     FATAL_ERROR
-      "micro-os-plus-micro-os-plus-iii-tests requires CMake 3.20 or later;"
+      "@micro-os-plus/micro-os-plus-iii-tests requires CMake 3.20 or later;"
       "found ${CMAKE_VERSION}"
   )
 endif ()
@@ -70,7 +70,8 @@ add_library (test-unit-public-interface INTERFACE EXCLUDE_FROM_ALL)
 target_include_directories (test-unit-public-interface INTERFACE "include")
 
 target_link_libraries (
-  test-unit-public-interface INTERFACE "micro-os-plus-iii-public-interface"
+  test-unit-public-interface
+  INTERFACE "micro-os-plus-iii-rtos-public-interface"
 )
 
 # The private part: the sources, and the definitions used only to compile
@@ -93,7 +94,7 @@ target_link_libraries (
                                 test-unit-private-interface
 )
 
-target_link_libraries (test-unit-interface INTERFACE "micro-os-plus::iii")
+target_link_libraries (test-unit-interface INTERFACE "micro-os-plus::iii-rtos")
 
 if (COMMAND xpack_display_target_lists)
   xpack_display_target_lists (test-unit-public-interface)

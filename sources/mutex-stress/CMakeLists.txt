@@ -32,7 +32,7 @@ message (VERBOSE "Processing 'sources/mutex-stress/'...")
 if (CMAKE_VERSION VERSION_LESS 3.20)
   message (
     FATAL_ERROR
-      "micro-os-plus-micro-os-plus-iii-tests requires CMake 3.20 or later;"
+      "@micro-os-plus/micro-os-plus-iii-tests requires CMake 3.20 or later;"
       "found ${CMAKE_VERSION}"
   )
 endif ()
@@ -73,7 +73,7 @@ target_include_directories (
 
 target_link_libraries (
   test-mutex-stress-public-interface
-  INTERFACE "micro-os-plus-iii-public-interface"
+  INTERFACE "micro-os-plus-iii-rtos-public-interface"
 )
 
 # The private part: the sources, and the definitions used only to compile
@@ -95,7 +95,7 @@ target_link_libraries (
 )
 
 target_link_libraries (
-  test-mutex-stress-interface INTERFACE "micro-os-plus::iii"
+  test-mutex-stress-interface INTERFACE "micro-os-plus::iii-rtos"
 )
 
 if (COMMAND xpack_display_target_lists)

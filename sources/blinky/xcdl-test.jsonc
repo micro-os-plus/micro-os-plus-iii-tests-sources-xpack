@@ -15,7 +15,7 @@
         "src/main.cpp"
       ],
       "dependencies": [
-        "micro-os-plus.iii"
+        "micro-os-plus.iii.rtos"
       ]
     }
   ]
