@@ -17,4 +17,10 @@ Documents, Breaking Changes, Documentation Updates, and Paths
 A skill folder may also have its own `project.md`, for the rules of that
 skill only; it takes precedence over this file.
 
-<!-- TODO: add more content -->
+## Tests
+
+This overrides the default.
+
+- The sources do not build alone; a change is checked by running the
+  tests of `rtos/tests` with this package linked: `xpm run test` for
+  minor changes, `xpm run test-selected` for major ones.
