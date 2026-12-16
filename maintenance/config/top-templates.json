@@ -2,6 +2,9 @@
   "descriptiveName": "µOS++ IIIe Tests",
   "permalinkName": "micro-os-plus-iii-tests",
   "preferredName": "µOS++ IIIe Tests",
+  "clangFormatPatterns": [
+    "sources/**/*.{c,cpp,h}"
+  ],
   "xcdlExportPatterns": [
     "sources/**/xcdl-*.json*"
   ],

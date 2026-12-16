@@ -21,8 +21,8 @@
     "url": "https://github.com/micro-os-plus/micro-os-plus-iii-tests-xpack/issues"
   },
   "$dependenciesUrls": {
-    "glob": "https://www.npmjs.com/package/glob",
     "del-cli": "https://www.npmjs.com/package/del-cli",
+    "glob": "https://www.npmjs.com/package/glob",
     "json": "https://www.npmjs.com/package/json",
     "json5": "https://www.npmjs.com/package/json5",
     "jsonc-parser": "https://www.npmjs.com/package/jsonc-parser",
@@ -39,7 +39,7 @@
     "prettier": "^3.9.10"
   },
   "scripts": {
-    "generate-top-commons": "node node_modules/@xpack/npm-packages-helper/maintenance/scripts/generate-top-commons.mjs --micro-os-plus-iii",
+    "generate-top-commons": "node node_modules/@xpack/npm-packages-helper/maintenance/scripts/generate-top-commons.mjs --clean --micro-os-plus-iii",
     "npm-install": "npm install",
     "npm-link-helper": "npm link @xpack/npm-packages-helper",
     "npm-outdated": "npm outdated",
@@ -47,10 +47,8 @@
     "npm-pack": "npm pack --dry-run",
     "npm-link": "npm link",
     "git-log": "git log --pretty='%cd * %h %s' --date=short",
-    "clang-format": "node maintenance/scripts/clang-format.mjs",
-    "cmake-format": "node maintenance/scripts/cmake-format.mjs",
-    "jsonc-format": "node maintenance/scripts/jsonc-format.mjs",
     "update-changelog": "node maintenance/scripts/update-changelog.mjs CHANGELOG.md",
+    "reorder-package-json": "node maintenance/scripts/reorder-package-json.mjs",
     "deep-clean": "del-cli node_modules package-lock.json *.tgz",
     "postversion": "git push origin --all && git push origin --tags"
   },
@@ -62,8 +60,9 @@
     "actions": {
       "xpm-install": "xpm install",
       "xpm-link": "xpm link",
-      "clang-format": "node maintenance/scripts/clang-format.mjs",
+      "xcdl-export": "node maintenance/scripts/xcdl-export.mjs --skip-meson \"sources/**/xcdl-*.json*\"",
       "cmake-format": "node maintenance/scripts/cmake-format.mjs",
+      "clang-format": "node maintenance/scripts/clang-format.mjs \"sources/**/*.{c,cpp,h}\"",
       "jsonc-format": "node maintenance/scripts/jsonc-format.mjs"
     }
   },

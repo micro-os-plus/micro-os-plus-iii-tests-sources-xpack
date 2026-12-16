@@ -28,6 +28,9 @@ const scriptPath = fileURLToPath(import.meta.url)
 const scriptFolderPath = path.dirname(scriptPath)
 const scriptName = path.basename(scriptPath)
 
+// An error caused by the input, not by the script; the exit status is 1.
+class ExpectedError extends Error {}
+
 // The templates are in the `templates` folder next to this script.
 const templatesFolderPath = path.resolve(scriptFolderPath, 'templates')
 
@@ -42,8 +45,9 @@ const findPackageJsonPath = (xcdlJsoncPath) => {
     }
     const parent = path.dirname(current)
     if (parent === current) {
-      console.error(`missing mandatory package.json above ${xcdlJsoncPath}...`)
-      process.exit(1)
+      throw new ExpectedError(
+        `missing mandatory package.json above ${xcdlJsoncPath}...`
+      )
     }
     current = parent
   }
@@ -54,15 +58,20 @@ const findPackageJsonPath = (xcdlJsoncPath) => {
 const showUsage = () => {
   console.error()
   console.error(
-    `Usage: ${scriptName} [--skip] [--skip-meson] [--ignore <glob>]... ` +
+    `Usage: ${scriptName} [--skip] [--skip-meson] [--quiet] ` +
+      '[--ignore <glob>]... ' +
       '<xcdl-file-or-pattern>...'
   )
   console.error()
   console.error('Options:')
   console.error('  --skip         do nothing and exit successfully')
   console.error('  --skip-meson   do not generate the meson.build files')
+  console.error('  --quiet        do not display the Liquid context')
   console.error('  --ignore <glob>  exclude the matching files, added to the')
   console.error('                 default ignores; may be repeated')
+  console.error()
+  console.error('The options can be given in any position, also after the')
+  console.error('patterns; `--` ends the options.')
   console.error()
   console.error('The patterns are expanded by this script, like')
   console.error('`sources/**/xcdl-*.jsonc`; quote them, since the Windows')
@@ -72,80 +81,9 @@ const showUsage = () => {
   console.error('xcdl file.')
 }
 
-let parsedArgs
-try {
-  parsedArgs = parseArgs({
-    options: {
-      'skip-meson': { type: 'boolean' },
-      ignore: { type: 'string', multiple: true },
-      skip: { type: 'boolean' },
-    },
-    allowPositionals: true,
-  })
-} catch (error) {
-  console.error(error.message)
-  showUsage()
-  process.exit(1)
-}
-
-if (parsedArgs.values.skip) {
-  console.log('Skipped by configuration, no files to process.')
-  process.exit(0)
-}
-
-const skipMeson = parsedArgs.values['skip-meson'] ?? false
-const ignoreGlobs = parsedArgs.values.ignore ?? []
-
-const defaultIgnore = [
-  '**/node_modules/**',
-  '**/xpacks/**',
-  '**/build/**',
-  // Project specific ignores, like the following, should be added to
-  // `xcdlExportIgnore` in config/top-templates.json.
-  // '**/benchmarks-frameworks/**',
-  // '**/stm32cubemx/**',
-  // '**/CMSIS/**',
-  // '**/Device/**',
-]
-
-const ignore = [...defaultIgnore, ...ignoreGlobs]
-const positionalArgs = parsedArgs.positionals
-
-if (positionalArgs.length < 1) {
-  console.error('Missing mandatory <xcdl-file-or-pattern> argument')
-  showUsage()
-  process.exit(1)
-}
-
-console.log()
-console.log(`patterns: ${positionalArgs.join(' ')}`)
-console.log(`ignore: ${ignore.join(' ')}`)
-
-// ----------------------------------------------------------------------------
-
-// Expand the arguments that are glob patterns; the plain paths are kept
-// as they are.
-const xcdlJsoncPaths = []
-for (const arg of positionalArgs) {
-  if (/[*?[{]/.test(arg)) {
-    const matches = globSync(arg, {
-      posix: true,
-      ignore,
-    }).sort()
-    if (matches.length === 0) {
-      console.error(`no files match '${arg}'...`)
-      process.exit(1)
-    }
-    xcdlJsoncPaths.push(...matches)
-  } else {
-    if (!fs.existsSync(arg)) {
-      console.error(`missing mandatory ${arg}...`)
-      showUsage()
-      process.exit(1)
-    }
-    xcdlJsoncPaths.push(arg)
-  }
-}
+// Set by main(), from the command line.
+let skipMeson = false
+let quiet = false
 
 // ----------------------------------------------------------------------------
 
@@ -153,8 +91,9 @@ for (const arg of positionalArgs) {
 // place.
 const processComponents = (xcdlJson, xcdlJsoncPath) => {
   if (!Array.isArray(xcdlJson.cdlComponents)) {
-    console.error(`missing or invalid cdlComponents in '${xcdlJsoncPath}'...`)
-    process.exit(1)
+    throw new ExpectedError(
+      `missing or invalid cdlComponents in '${xcdlJsoncPath}'...`
+    )
   }
 
   // Linearise the hierarchy: walk recursively through nested
@@ -163,9 +102,15 @@ const processComponents = (xcdlJson, xcdlJsoncPath) => {
   const flattenComponents = (components, parentId) => {
     const result = []
     for (const component of components) {
-      const qualifiedId = parentId ? `${parentId}.${component.id}` : component.id
+      const qualifiedId = parentId
+        ? `${parentId}.${component.id}`
+        : component.id
       // Separately extract the options, and no longer put it back.
-      const { cdlComponents: children, cdlOptions: options, ...rest } = component
+      const {
+        cdlComponents: children,
+        cdlOptions: options,
+        ...rest
+      } = component
       if (Array.isArray(children) && children.length > 0) {
         const childIds = children.map((child) => `${qualifiedId}.${child.id}`)
         const deps = Array.isArray(rest.dependencies)
@@ -251,8 +196,7 @@ const processComponents = (xcdlJson, xcdlJsoncPath) => {
   }
 
   if (sorted.length !== components.length) {
-    console.error('Circular dependency detected in cdlComponents!')
-    process.exit(1)
+    throw new ExpectedError('Circular dependency detected in cdlComponents!')
   }
 
   xcdlJson.cdlComponents = sorted
@@ -309,12 +253,15 @@ const generateFiles = (xcdlJsoncPath) => {
     // The tests have an `xcdl-test.jsonc` file, the packages an
     // `xcdl-package.jsonc` file; the templates differ in a few places.
     isTest: path.basename(xcdlJsoncPath).startsWith('xcdl-test'),
+    isPackage: path.basename(xcdlJsoncPath).startsWith('xcdl-package'),
     currentYear: new Date().getFullYear(),
   }
 
-  console.log()
-  console.log('Liquid "context":')
-  console.log(JSON.stringify(context, null, 2))
+  if (!quiet) {
+    console.log()
+    console.log('Liquid "context":')
+    console.log(JSON.stringify(context, null, 2))
+  }
 
   console.log()
   console.log('generating files...')
@@ -337,16 +284,115 @@ const generateFiles = (xcdlJsoncPath) => {
   }
 }
 
-for (const xcdlJsoncPath of xcdlJsoncPaths) {
-  generateFiles(xcdlJsoncPath)
+const commandLine = [
+  'node',
+  path.relative(process.cwd(), process.argv[1]),
+  ...process.argv.slice(2),
+].join(' ')
+
+// ----------------------------------------------------------------------------
+
+const main = () => {
+  let parsedArgs
+  try {
+    parsedArgs = parseArgs({
+      options: {
+        'skip-meson': { type: 'boolean' },
+        quiet: { type: 'boolean' },
+        ignore: { type: 'string', multiple: true },
+        skip: { type: 'boolean' },
+      },
+      allowPositionals: true,
+    })
+  } catch (error) {
+    console.error(error.message)
+    showUsage()
+    return 1
+  }
+
+  if (parsedArgs.values.skip) {
+    console.log('Skipped by configuration, no files to process.')
+    console.log()
+    console.log(`'${commandLine}' done`)
+    return 0
+  }
+
+  skipMeson = parsedArgs.values['skip-meson'] ?? false
+  quiet = parsedArgs.values.quiet ?? false
+  const ignoreGlobs = parsedArgs.values.ignore ?? []
+
+  const defaultIgnore = [
+    '**/node_modules/**',
+    '**/xpacks/**',
+    '**/build/**',
+    // Project specific ignores, like the following, should be added to
+    // `xcdlExportIgnore` in config/top-templates.json.
+    // '**/benchmarks-frameworks/**',
+    // '**/stm32cubemx/**',
+    // '**/CMSIS/**',
+    // '**/Device/**',
+  ]
+
+  const ignore = [...defaultIgnore, ...ignoreGlobs]
+  const positionalArgs = parsedArgs.positionals
+
+  if (positionalArgs.length < 1) {
+    console.error('Missing mandatory <xcdl-file-or-pattern> argument')
+    showUsage()
+    return 1
+  }
+
+  console.log()
+  console.log(`patterns: ${positionalArgs.join(' ')}`)
+  console.log(`ignore: ${ignore.join(' ')}`)
+
+  // --------------------------------------------------------------------------
+
+  // Expand the arguments that are glob patterns; the plain paths are kept
+  // as they are.
+  const xcdlJsoncPaths = []
+  for (const arg of positionalArgs) {
+    if (/[*?[{]/.test(arg)) {
+      const matches = globSync(arg, {
+        posix: true,
+        ignore,
+      }).sort()
+      if (matches.length === 0) {
+        console.error(`no files match '${arg}'...`)
+        return 1
+      }
+      xcdlJsoncPaths.push(...matches)
+    } else {
+      if (!fs.existsSync(arg)) {
+        console.error(`missing mandatory ${arg}...`)
+        showUsage()
+        return 1
+      }
+      xcdlJsoncPaths.push(arg)
+    }
+  }
+
+  for (const xcdlJsoncPath of xcdlJsoncPaths) {
+    generateFiles(xcdlJsoncPath)
+  }
+
+  console.log()
+  console.log(`'${commandLine}' done`)
+  return 0
 }
 
 // ----------------------------------------------------------------------------
 
-const scriptRelativePath = path.relative(process.cwd(), scriptPath)
-const argvs = process.argv.slice(2).join(' ')
-
-console.log()
-console.log(`'node ${scriptRelativePath} ${argvs}' done`)
+try {
+  process.exitCode = main()
+} catch (err) {
+  if (err instanceof ExpectedError) {
+    console.error(err.message)
+    process.exitCode = 1
+  } else {
+    console.error(err.stderr?.trim() || err.message || err)
+    process.exitCode = 2
+  }
+}
 
 // ----------------------------------------------------------------------------
