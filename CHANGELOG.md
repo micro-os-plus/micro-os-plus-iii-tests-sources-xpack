@@ -6,8 +6,19 @@ Please check
 [GitHub](https://github.com/micro-os-plus/micro-os-plus-iii-tests-xpack/issues)
 and close existing issues and pull requests.
 
+## 2026-12-17
+
+- 61c9719 regenerate top commons
+- f28d63a rename the package to iii-tests-sources
+- bff0476 regenerate top commons
+- 4c998bc add package-lock.json
+- a105b65 link the renamed micro-os-plus::iii-rtos
+- db96b83 regenerate top commons
+
 ## 2026-12-16
 
+- 2f4fab0 CHANGELOG: update
+- c540030 regenerate top commons
 - bde9e9c regenerate top commons
 - b5f886f split the test libraries in public and private
 - d878643 .claude: describe the project and its tests
