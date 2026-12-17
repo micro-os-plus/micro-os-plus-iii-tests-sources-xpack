@@ -1,5 +1,5 @@
 {
-  "name": "@micro-os-plus/micro-os-plus-iii-tests",
+  "name": "@micro-os-plus/micro-os-plus-iii-tests-sources",
   "version": "1.1.0-pre",
   "description": "This repository provides the tests used by the µOS++ IIIe framework.",
   "keywords": [
@@ -14,11 +14,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/micro-os-plus/micro-os-plus-iii-tests-xpack.git"
+    "url": "git+https://github.com/micro-os-plus/micro-os-plus-iii-tests-sources-xpack.git"
   },
-  "homepage": "https://github.com/micro-os-plus/micro-os-plus-iii-tests-xpack#readme",
+  "homepage": "https://github.com/micro-os-plus/micro-os-plus-iii-tests-sources-xpack#readme",
   "bugs": {
-    "url": "https://github.com/micro-os-plus/micro-os-plus-iii-tests-xpack/issues"
+    "url": "https://github.com/micro-os-plus/micro-os-plus-iii-tests-sources-xpack/issues"
   },
   "$dependenciesUrls": {
     "del-cli": "https://www.npmjs.com/package/del-cli",

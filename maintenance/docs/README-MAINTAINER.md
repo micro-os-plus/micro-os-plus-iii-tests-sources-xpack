@@ -1,5 +1,5 @@
-[![GitHub issues](https://img.shields.io/github/issues/micro-os-plus/micro-os-plus-iii-tests-xpack.svg)](https://github.com/micro-os-plus/micro-os-plus-iii-tests-xpack/issues/)
-[![GitHub pulls](https://img.shields.io/github/issues-pr/micro-os-plus/micro-os-plus-iii-tests-xpack.svg)](https://github.com/micro-os-plus/micro-os-plus-iii-tests-xpack/pulls)
+[![GitHub issues](https://img.shields.io/github/issues/micro-os-plus/micro-os-plus-iii-tests-sources-xpack.svg)](https://github.com/micro-os-plus/micro-os-plus-iii-tests-sources-xpack/issues/)
+[![GitHub pulls](https://img.shields.io/github/issues-pr/micro-os-plus/micro-os-plus-iii-tests-sources-xpack.svg)](https://github.com/micro-os-plus/micro-os-plus-iii-tests-sources-xpack/pulls)
 
 # Maintainer info
 
@@ -7,28 +7,28 @@
 
 The project is hosted on GitHub:
 
-- <https://github.com/micro-os-plus/micro-os-plus-iii-tests-xpack.git>
+- <https://github.com/micro-os-plus/micro-os-plus-iii-tests-sources-xpack.git>
 
 To clone the stable branch (`xpack`), run the following commands in a
 terminal (on Windows use the _Git Bash_ console):
 
 ```sh
-rm -rf ~/Work/micro-os-plus/micro-os-plus-iii-tests-xpack.git && \
+rm -rf ~/Work/micro-os-plus/micro-os-plus-iii-tests-sources-xpack.git && \
 mkdir -p ~/Work/micro-os-plus && \
 git clone \
-  https://github.com/micro-os-plus/micro-os-plus-iii-tests-xpack.git \
-  ~/Work/micro-os-plus/micro-os-plus-iii-tests-xpack.git
+  https://github.com/micro-os-plus/micro-os-plus-iii-tests-sources-xpack.git \
+  ~/Work/micro-os-plus/micro-os-plus-iii-tests-sources-xpack.git
 ```
 
 For development purposes, clone the `xpack-development` branch:
 
 ```sh
-rm -rf ~/Work/micro-os-plus/micro-os-plus-iii-tests-xpack.git && \
+rm -rf ~/Work/micro-os-plus/micro-os-plus-iii-tests-sources-xpack.git && \
 mkdir -p ~/Work/micro-os-plus && \
 git clone \
   --branch xpack-development \
-  https://github.com/micro-os-plus/micro-os-plus-iii-tests-xpack.git \
-  ~/Work/micro-os-plus/micro-os-plus-iii-tests-xpack.git
+  https://github.com/micro-os-plus/micro-os-plus-iii-tests-sources-xpack.git \
+  ~/Work/micro-os-plus/micro-os-plus-iii-tests-sources-xpack.git
 ```
 
 ## Prerequisites
@@ -51,7 +51,7 @@ There are no fixed releases.
 
 ### Check Git
 
-In the `micro-os-plus/micro-os-plus-iii-tests-xpack` Git repo:
+In the `micro-os-plus/micro-os-plus-iii-tests-sources-xpack` Git repo:
 
 - switch to the `xpack-development` branch
 - if needed, merge the `xpack` branch
@@ -68,7 +68,7 @@ set later, by `npm version` (see below).
 
 Check GitHub issues and pull requests:
 
-- <https://github.com/micro-os-plus/micro-os-plus-iii-tests-xpack/issues/>
+- <https://github.com/micro-os-plus/micro-os-plus-iii-tests-sources-xpack/issues/>
 
 and fix them; assign them to a milestone (like `1.1.0`).
 
