@@ -1,6 +1,6 @@
 {
   "name": "@micro-os-plus/micro-os-plus-iii-tests-sources",
-  "version": "1.1.0-pre",
+  "version": "1.1.0",
   "description": "This repository provides the tests used by the µOS++ IIIe framework.",
   "keywords": [
     "micro-os-plus",
