@@ -1,4 +1,4 @@
-# Generated files — µOS++ IIIe Tests
+# Generated files — µOS++ IIIe Tests Sources
 
 <!--
 DO NOT EDIT!

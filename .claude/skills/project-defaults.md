@@ -1,4 +1,4 @@
-# Defaults of the Project Facts — µOS++ IIIe Tests
+# Defaults of the Project Facts — µOS++ IIIe Tests Sources
 
 <!--
 DO NOT EDIT! Automatically generated from template file:

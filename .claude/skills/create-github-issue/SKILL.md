@@ -1,6 +1,6 @@
 ---
 name: create-github-issue
-description: 'Draft and open GitHub issues for bugs and enhancements in the µOS++ IIIe Tests repository (micro-os-plus/micro-os-plus-iii-tests-xpack), following the project''s title, body, and label conventions. Use when the user asks to "add an issue", "open an issue", "file a bug", "create an enhancement", or to turn review findings into issues.'
+description: 'Draft and open GitHub issues for bugs and enhancements in the µOS++ IIIe Tests Sources repository (micro-os-plus/micro-os-plus-iii-tests-sources-xpack), following the project''s title, body, and label conventions. Use when the user asks to "add an issue", "open an issue", "file a bug", "create an enhancement", or to turn review findings into issues.'
 argument-hint: 'Short description of the problem or improvement, or a list of findings; optionally the kind (bug or enhancement)'
 ---
 
@@ -12,7 +12,7 @@ in .github/skills/create-github-issue/project.md (this skill only);
 see .github/skills/README.md.
 -->
 
-# Create Issue — µOS++ IIIe Tests
+# Create Issue — µOS++ IIIe Tests Sources
 
 ## When to Use
 
@@ -21,7 +21,7 @@ see .github/skills/README.md.
 - The user asks to turn the findings of a review into issues, one issue
   per finding.
 
-Issues are opened in `micro-os-plus/micro-os-plus-iii-tests-xpack`
+Issues are opened in `micro-os-plus/micro-os-plus-iii-tests-sources-xpack`
 with the `gh` CLI, run from the repository root.
 
 Read the project facts first: `.github/skills/project-defaults.md` (the
@@ -54,7 +54,7 @@ this file.
 3. **Check for duplicates.** Search the open and closed issues:
 
    ```sh
-   gh issue list --repo micro-os-plus/micro-os-plus-iii-tests-xpack \
+   gh issue list --repo micro-os-plus/micro-os-plus-iii-tests-sources-xpack \
      --state all --limit 30 --search "<keywords>"
    ```
 
@@ -73,7 +73,7 @@ this file.
 7. **Create the issue:**
 
    ```sh
-   gh issue create --repo micro-os-plus/micro-os-plus-iii-tests-xpack \
+   gh issue create --repo micro-os-plus/micro-os-plus-iii-tests-sources-xpack \
      --title "<title>" \
      --label <label> [--label <label>] \
      --milestone "<milestone>" \
@@ -94,7 +94,7 @@ this file.
 Use only `bug`, `enhancement`, and, when the repository has it,
 `documentation`, unless the user asks otherwise (the other labels of
 the repository, such as `question` or `wontfix`, are applied by the
-maintainer; `gh label list --repo micro-os-plus/micro-os-plus-iii-tests-xpack`
+maintainer; `gh label list --repo micro-os-plus/micro-os-plus-iii-tests-sources-xpack`
 shows them). The usual ones:
 
 - `bug` — the code behaves incorrectly: wrong or invalid output,
@@ -207,7 +207,7 @@ milestones of the repository. List the milestones, closed ones included,
 before drafting:
 
 ```sh
-gh api 'repos/micro-os-plus/micro-os-plus-iii-tests-xpack/milestones?state=all' \
+gh api 'repos/micro-os-plus/micro-os-plus-iii-tests-sources-xpack/milestones?state=all' \
   --jq '.[] | "\(.title)\t\(.state)\t\(.description)"'
 ```
 
@@ -223,7 +223,7 @@ gh api 'repos/micro-os-plus/micro-os-plus-iii-tests-xpack/milestones?state=all' 
   milestone because none exists. Creating a milestone is a public
   action: it is created only after the draft is approved, with
   `gh api --method POST
-  repos/micro-os-plus/micro-os-plus-iii-tests-xpack/milestones
+  repos/micro-os-plus/micro-os-plus-iii-tests-sources-xpack/milestones
   -f title="<version>"`.
 - Leave the issue without a milestone only when the user says so for
   that issue.

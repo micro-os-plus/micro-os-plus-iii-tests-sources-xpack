@@ -1,4 +1,4 @@
-# Rules Shared by the Review Skills — µOS++ IIIe Tests
+# Rules Shared by the Review Skills — µOS++ IIIe Tests Sources
 
 <!--
 DO NOT EDIT! Automatically generated from template file:

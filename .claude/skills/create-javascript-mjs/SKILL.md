@@ -1,6 +1,6 @@
 ---
 name: create-javascript-mjs
-description: 'Create a new ES module Node.js script (.mjs) from scratch in the µOS++ IIIe Tests project, following the conventions of the existing maintenance scripts (jsonc-format.mjs). Use when the user asks to "add", "create", or "write" a new .mjs or Node.js script (not a conversion of an existing bash script; for that, use rewrite-bash-to-javascript).'
+description: 'Create a new ES module Node.js script (.mjs) from scratch in the µOS++ IIIe Tests Sources project, following the conventions of the existing maintenance scripts (jsonc-format.mjs). Use when the user asks to "add", "create", or "write" a new .mjs or Node.js script (not a conversion of an existing bash script; for that, use rewrite-bash-to-javascript).'
 argument-hint: 'What the script must do, and where it goes, e.g. maintenance/scripts/<name>.mjs'
 ---
 
@@ -12,7 +12,7 @@ in .github/skills/create-javascript-mjs/project.md (this skill only);
 see .github/skills/README.md.
 -->
 
-# Create a JavaScript .mjs Script — µOS++ IIIe Tests
+# Create a JavaScript .mjs Script — µOS++ IIIe Tests Sources
 
 ## When to Use
 
