@@ -992,6 +992,144 @@ namespace
 
 // ----------------------------------------------------------------------------
 
+// Cortex-M with the FPU registers (M4F, M7F, M33F, M55, ...), used also by
+// the vector extension (MVE).
+#if defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M') \
+    && (defined(__ARM_FP) || defined(__ARM_FEATURE_MVE))
+
+namespace
+{
+  // The values of the FPU registers of one thread, before and after the
+  // context switches.
+  struct fp_context_s
+  {
+    // The initial values are derived from it; different for each thread.
+    uint32_t seed;
+    // The vector predicates (VPR.P0); 16 bits, used only with MVE.
+    uint32_t predicates;
+    std::array<uint32_t, 32> before;
+    std::array<uint32_t, 32> after;
+  };
+
+  // The number of context switches requested by each thread.
+  constexpr uint32_t fp_context_switches = 100;
+
+  // Fill all the FPU registers, request several context switches, then
+  // store them. It is a single assembly block, so the compiler cannot use
+  // these registers in between. The PendSV is requested directly, since a
+  // function call would be allowed to change some of them.
+  void*
+  fp_context_func (void* args)
+  {
+    fp_context_s& ctx = *static_cast<fp_context_s*> (args);
+
+    for (uint32_t i = 0; i < ctx.before.size (); ++i)
+      {
+        ctx.before[i] = ctx.seed + i;
+      }
+
+    uint32_t* before = ctx.before.data ();
+    uint32_t* after = ctx.after.data ();
+    uint32_t count = fp_context_switches;
+    uint32_t predicates = ctx.seed & 0xFFFFu;
+
+    __asm__ volatile (
+
+        " vldmia %[before]!, {s0-s31} \n"
+#if defined(__ARM_FEATURE_MVE)
+        " vmsr p0, %[predicates] \n"
+#endif
+        "1: \n"
+        // SCB->ICSR = SCB_ICSR_PENDSVSET_Msk;
+        " str %[pendsvset], [%[icsr]] \n"
+        " dsb \n"
+        " isb \n"
+        " subs %[count], #1 \n"
+        " bne 1b \n"
+
+#if defined(__ARM_FEATURE_MVE)
+        " vmrs %[predicates], p0 \n"
+#endif
+        " vstmia %[after]!, {s0-s31} \n"
+
+        : [before] "+r"(before), [after] "+r"(after), [count] "+l"(count),
+          [predicates] "+r"(predicates) /* Outputs */
+        : [icsr] "r"(0xE000ED04u), [pendsvset] "r"(1u << 28) /* Inputs */
+        : "s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9", "s10",
+          "s11", "s12", "s13", "s14", "s15", "s16", "s17", "s18", "s19", "s20",
+          "s21", "s22", "s23", "s24", "s25", "s26", "s27", "s28", "s29", "s30",
+          "s31",
+#if defined(__ARM_FEATURE_MVE)
+#if defined(__clang__)
+          "vpr",
+#else
+          "p0",
+#endif
+#endif
+          "memory", "cc" /* Clobbers */
+    );
+
+    ctx.predicates = predicates;
+
+    return nullptr;
+  }
+
+  // Two threads of the same priority alternate at each context switch,
+  // with different values in the FPU registers; each must find its own.
+  int
+  test_fp_context (const char* name)
+  {
+    static fp_context_s ctx1;
+    static fp_context_s ctx2;
+
+    ctx1.seed = 0x11115A00u;
+    ctx2.seed = 0x2222A500u;
+
+    thread::attributes attr;
+    attr.th_priority = thread::priority::below_normal;
+
+    // Neither of them starts before both are created, since the priority
+    // of the current thread is higher.
+    thread th1{ "th-fp1", fp_context_func, &ctx1, attr };
+    thread th2{ "th-fp2", fp_context_func, &ctx2, attr };
+
+    th1.join ();
+    th2.join ();
+
+    for (const fp_context_s* ctx : { &ctx1, &ctx2 })
+      {
+        for (uint32_t i = 0; i < ctx->before.size (); ++i)
+          {
+            if (ctx->after[i] != ctx->before[i])
+              {
+                printf ("%s - S%u %08X, expected %08X, after the switches\n",
+                        name, static_cast<unsigned int> (i),
+                        static_cast<unsigned int> (ctx->after[i]),
+                        static_cast<unsigned int> (ctx->before[i]));
+                return 1;
+              }
+          }
+        if (ctx->predicates != (ctx->seed & 0xFFFFu))
+          {
+            printf ("%s - VPR.P0 %04X, expected %04X, after the switches\n",
+                    name, static_cast<unsigned int> (ctx->predicates),
+                    static_cast<unsigned int> (ctx->seed & 0xFFFFu));
+            return 1;
+          }
+      }
+#if defined(__ARM_FEATURE_MVE)
+    printf ("%s - the FPU and MVE registers of the threads ok\n", name);
+#else
+    printf ("%s - the FPU registers of the threads ok\n", name);
+#endif
+    return 0;
+  }
+} // namespace
+
+#endif
+
+// ----------------------------------------------------------------------------
+
 int
 test_unit_rtos (void)
 {
@@ -1924,6 +2062,16 @@ test_unit_rtos (void)
   }
 #endif
 
+#endif
+
+  // ==========================================================================
+
+#if defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M') \
+    && (defined(__ARM_FP) || defined(__ARM_FEATURE_MVE))
+  if (test_fp_context (test_name) != 0)
+    {
+      return 1;
+    }
 #endif
 
   // ==========================================================================
