@@ -60,6 +60,9 @@
 #define OS_INCLUDE_RTOS_STATISTICS_THREAD_CONTEXT_SWITCHES (1)
 #define OS_INCLUDE_RTOS_STATISTICS_THREAD_CPU_CYCLES (1)
 
+// Allow queues with more than 255 messages; the other tests use the default.
+#define OS_BOOL_RTOS_MESSAGE_QUEUE_SIZE_16BITS (true)
+
 // Explicitly disabled, to check that `(false)` does not enable it.
 #define OS_BOOL_RTOS_THREAD_IDLE_PRIORITY_BELOW_IDLE (false)
 

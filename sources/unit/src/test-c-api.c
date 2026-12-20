@@ -15,6 +15,7 @@
 
 #include <cmsis-plus/rtos/os-c-api.h>
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -84,6 +85,70 @@ test_idle_priority (void)
 
 // ----------------------------------------------------------------------------
 
+// More than 255 messages, to use also the index 0xFF.
+#define QUEUE_MESSAGES (300u)
+
+// The messages, two indices and one priority for each, and the alignment.
+static uintptr_t
+    queue_storage[(QUEUE_MESSAGES
+                   * (sizeof (uintptr_t) + 2 * sizeof (os_mqueue_index_t)
+                      + sizeof (os_mqueue_prio_t)))
+                      / sizeof (uintptr_t)
+                  + 4];
+
+static int
+test_long_queue (void)
+{
+  CHECK (os_mqueue_max_size == 0xFFFF);
+
+  os_mqueue_attr_t attr;
+  os_mqueue_attr_init (&attr);
+  attr.mq_queue_addr = queue_storage;
+  attr.mq_queue_size_bytes = sizeof (queue_storage);
+
+  os_mqueue_t queue;
+  os_mqueue_construct (&queue, "long", QUEUE_MESSAGES, sizeof (uintptr_t),
+                       &attr);
+
+  uintptr_t sent;
+  for (sent = 0; sent < QUEUE_MESSAGES; ++sent)
+    {
+      if (os_mqueue_try_send (&queue, &sent, sizeof (sent),
+                              os_mqueue_default_priority)
+          != os_ok)
+        {
+          break;
+        }
+    }
+
+  uintptr_t received;
+  for (received = 0; received < QUEUE_MESSAGES; ++received)
+    {
+      uintptr_t message = 0;
+      if (os_mqueue_try_receive (&queue, &message, sizeof (message), NULL)
+              != os_ok
+          || message != received)
+        {
+          break;
+        }
+    }
+
+  bool is_empty = os_mqueue_is_empty (&queue);
+  os_mqueue_destruct (&queue);
+
+  if (sent != QUEUE_MESSAGES || received != QUEUE_MESSAGES || !is_empty)
+    {
+      printf ("%s - long queue: sent %u, received %u of %u\n", test_name,
+              (unsigned int)sent, (unsigned int)received, QUEUE_MESSAGES);
+      return 1;
+    }
+
+  printf ("%s - long message queue ok\n", test_name);
+  return 0;
+}
+
+// ----------------------------------------------------------------------------
+
 int
 test_unit_c_api (void)
 {
@@ -140,7 +205,7 @@ test_unit_c_api (void)
 
   printf ("\n%s - Functions\n", test_name);
 
-  if (test_idle_priority () != 0)
+  if (test_idle_priority () != 0 || test_long_queue () != 0)
     {
       return 1;
     }
