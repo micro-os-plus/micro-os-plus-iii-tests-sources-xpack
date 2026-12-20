@@ -20,6 +20,8 @@
 #include <cmsis-plus/posix-io/block-device.h>
 #include <cmsis-plus/posix-io/char-device.h>
 #include <cmsis-plus/posix-io/file-descriptors-manager.h>
+#include <cmsis-plus/posix-io/file-system.h>
+#include <cmsis-plus/posix-io/file.h>
 #include <cmsis-plus/posix-io/net-interface.h>
 #include <cmsis-plus/posix-io/net-stack.h>
 #include <cmsis-plus/posix-io/socket.h>
@@ -155,6 +157,7 @@ namespace
     do_close (void) override;
 
     char data[device_size + 1]{};
+    bool is_opened = true;
   };
 
   // A socket which only accepts connections; `accept()` returns the given
@@ -263,6 +266,142 @@ namespace
     do_socket (int domain, int type, int protocol) override;
   };
 
+  class sim_file_impl : public posix::file_impl
+  {
+  public:
+    sim_file_impl (posix::file_system& fs);
+
+    sim_file_impl (const sim_file_impl&) = delete;
+    sim_file_impl (sim_file_impl&&) = delete;
+    sim_file_impl&
+    operator= (const sim_file_impl&)
+        = delete;
+    sim_file_impl&
+    operator= (sim_file_impl&&)
+        = delete;
+
+    virtual ~sim_file_impl () override;
+
+    virtual bool
+    do_is_opened (void) override;
+
+    virtual int
+    do_close (void) override;
+
+    virtual ssize_t
+    do_read (void* buf, std::size_t nbyte) override;
+
+    virtual ssize_t
+    do_write (const void* buf, std::size_t nbyte) override;
+
+    virtual off_t
+    do_lseek (off_t offset, int whence) override;
+
+    virtual int
+    do_ftruncate (off_t length) override;
+
+    virtual int
+    do_fsync (void) override;
+
+    // The number of existing objects, and of the opened files.
+    static int objects;
+    static int opened;
+
+  private:
+    bool is_opened_ = true;
+  };
+
+  using sim_file = posix::file_implementable<sim_file_impl>;
+
+  // A file system which only remembers the names.
+  class sim_fs_impl : public posix::file_system_impl
+  {
+  public:
+    sim_fs_impl (posix::block_device& device);
+
+    sim_fs_impl (const sim_fs_impl&) = delete;
+    sim_fs_impl (sim_fs_impl&&) = delete;
+    sim_fs_impl&
+    operator= (const sim_fs_impl&)
+        = delete;
+    sim_fs_impl&
+    operator= (sim_fs_impl&&)
+        = delete;
+
+    virtual ~sim_fs_impl () override;
+
+    virtual int
+    do_umount (unsigned int flags) override;
+
+    virtual posix::file*
+    do_vopen (posix::file_system& fs, const char* path, int oflag,
+              std::va_list args) override;
+
+    virtual posix::directory*
+    do_opendir (posix::file_system& fs, const char* dirname) override;
+
+    virtual int
+    do_rename (const char* existing, const char* _new) override;
+
+    virtual int
+    do_vmkfs (int options, std::va_list args) override;
+
+    virtual int
+    do_vmount (unsigned int flags, std::va_list args) override;
+
+    virtual int
+    do_mkdir (const char* path, mode_t mode) override;
+
+    virtual int
+    do_rmdir (const char* path) override;
+
+    virtual void
+    do_sync (void) override;
+
+    virtual int
+    do_chmod (const char* path, mode_t mode) override;
+
+    virtual int
+    do_stat (const char* path, struct stat* buf) override;
+
+    virtual int
+    do_truncate (const char* path, off_t length) override;
+
+    virtual int
+    do_unlink (const char* path) override;
+
+    virtual int
+    do_utime (const char* path, const /* struct */ utimbuf* times) override;
+
+    virtual int
+    do_statvfs (struct statvfs* buf) override;
+
+    const char* existing_name = nullptr;
+    const char* new_name = nullptr;
+    int umount_error = 0;
+  };
+
+  using sim_fs = posix::file_system_implementable<sim_fs_impl>;
+
+  struct lookup_case
+  {
+    const char* path;
+    // The index of the file system, or -1.
+    int index;
+    const char* adjusted;
+  };
+
+  struct rename_case
+  {
+    const char* existing_name;
+    const char* new_name;
+    // The index of the file system, or -1 if it fails.
+    int index;
+    int error;
+    const char* adjusted_existing;
+    const char* adjusted_new;
+  };
+
   struct writev_case
   {
     const char* what;
@@ -363,7 +502,7 @@ namespace
   bool
   sim_block_impl::do_is_opened (void)
   {
-    return true;
+    return is_opened;
   }
 
   int
@@ -559,6 +698,176 @@ namespace
   {
     return 0;
   }
+
+  int sim_file_impl::objects;
+  int sim_file_impl::opened;
+
+  sim_file_impl::sim_file_impl (posix::file_system& fs)
+      : posix::file_impl{ fs }
+  {
+    ++objects;
+    ++opened;
+  }
+
+  sim_file_impl::~sim_file_impl ()
+  {
+    --objects;
+  }
+
+  bool
+  sim_file_impl::do_is_opened (void)
+  {
+    return is_opened_;
+  }
+
+  int
+  sim_file_impl::do_close (void)
+  {
+    is_opened_ = false;
+    --opened;
+    return 0;
+  }
+
+  ssize_t
+  sim_file_impl::do_read (void* buf, std::size_t nbyte)
+  {
+    return 0;
+  }
+
+  ssize_t
+  sim_file_impl::do_write (const void* buf, std::size_t nbyte)
+  {
+    return 0;
+  }
+
+  off_t
+  sim_file_impl::do_lseek (off_t offset, int whence)
+  {
+    return 0;
+  }
+
+  int
+  sim_file_impl::do_ftruncate (off_t length)
+  {
+    return 0;
+  }
+
+  int
+  sim_file_impl::do_fsync (void)
+  {
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
+
+  sim_fs_impl::sim_fs_impl (posix::block_device& device)
+      : posix::file_system_impl{ device }
+  {
+  }
+
+  sim_fs_impl::~sim_fs_impl ()
+  {
+  }
+
+  int
+  sim_fs_impl::do_umount (unsigned int flags)
+  {
+    if (umount_error != 0)
+      {
+        errno = umount_error;
+        return -1;
+      }
+    return 0;
+  }
+
+  posix::file*
+  sim_fs_impl::do_vopen (posix::file_system& fs, const char* path, int oflag,
+                         std::va_list args)
+  {
+    return fs.allocate_file<sim_file> ();
+  }
+
+  posix::directory*
+  sim_fs_impl::do_opendir (posix::file_system& fs, const char* dirname)
+  {
+    errno = ENOENT;
+    return nullptr;
+  }
+
+  int
+  sim_fs_impl::do_rename (const char* existing, const char* _new)
+  {
+    existing_name = existing;
+    new_name = _new;
+    return 0;
+  }
+
+  int
+  sim_fs_impl::do_vmkfs (int options, std::va_list args)
+  {
+    return 0;
+  }
+
+  int
+  sim_fs_impl::do_vmount (unsigned int flags, std::va_list args)
+  {
+    return 0;
+  }
+
+  int
+  sim_fs_impl::do_mkdir (const char* path, mode_t mode)
+  {
+    return 0;
+  }
+
+  int
+  sim_fs_impl::do_rmdir (const char* path)
+  {
+    return 0;
+  }
+
+  void
+  sim_fs_impl::do_sync (void)
+  {
+  }
+
+  int
+  sim_fs_impl::do_chmod (const char* path, mode_t mode)
+  {
+    return 0;
+  }
+
+  int
+  sim_fs_impl::do_stat (const char* path, struct stat* buf)
+  {
+    return 0;
+  }
+
+  int
+  sim_fs_impl::do_truncate (const char* path, off_t length)
+  {
+    return 0;
+  }
+
+  int
+  sim_fs_impl::do_unlink (const char* path)
+  {
+    return 0;
+  }
+
+  int
+  sim_fs_impl::do_utime (const char* path, const /* struct */ utimbuf* times)
+  {
+    return 0;
+  }
+
+  int
+  sim_fs_impl::do_statvfs (struct statvfs* buf)
+  {
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
 
   sim_net_stack_impl::sim_net_stack_impl (posix::net_interface& interface)
       : posix::net_stack_impl{ interface }
@@ -830,6 +1139,237 @@ namespace
       }
     return ret;
   }
+
+  // --------------------------------------------------------------------------
+
+  bool
+  is_same (const char* s1, const char* s2)
+  {
+    if (s1 == nullptr || s2 == nullptr)
+      {
+        return s1 == s2;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    return std::strcmp (s1, s2) == 0;
+  }
+
+  const char*
+  printable (const char* str)
+  {
+    return (str != nullptr) ? str : "(null)";
+  }
+
+  int
+  test_file_systems (void)
+  {
+    int ret = 0;
+
+    posix::block_device_implementable<sim_block_impl> dev{ "sim-block" };
+    sim_fs fs0{ "fs0", dev };
+    sim_fs fs1{ "fs1", dev };
+    sim_fs fs2{ "fs2", dev };
+    sim_fs fs3{ "fs3", dev };
+    sim_fs* const all[] = { &fs0, &fs1, &fs2, &fs3 };
+
+    // Two mount points with a common prefix, with and without a trailing
+    // separator, and a nested one.
+    int res = fs0.mount ("/ram") + fs1.mount ("/ramdisk/")
+              + fs2.mount ("/ram/sub");
+    if (res != 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - mount() failed\n", test_name);
+        ret = 1;
+      }
+
+    // The longest mount point is used, and it must end at a separator.
+    const lookup_case lookups[] = {
+      { "/ram/a", 0, "/a" },
+      { "/ram//a/b", 0, "/a/b" },
+      { "/ram/", 0, "/" },
+      { "/ram", 0, "/" },
+      { "/ramdisk/a", 1, "/a" },
+      { "/ramdisk", 1, "/" },
+      { "/ram/sub/a", 2, "/a" },
+      { "/ram/sub", 2, "/" },
+      { "/ram/subway", 0, "/subway" },
+      { "/rams/a", -1, "/rams/a" },
+      { "/r", -1, "/r" },
+    };
+    for (auto&& c : lookups)
+      {
+        const char* path = c.path;
+        posix::file_system* fs = posix::file_system::identify_mounted (&path);
+        posix::file_system* expected = (c.index >= 0) ? all[c.index] : nullptr;
+        if (fs != expected || !is_same (path, c.adjusted))
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - lookup of '%s': found %s, expected %s, path '%s', "
+                    "expected '%s'\n",
+                    test_name, c.path, (fs != nullptr) ? fs->name () : "none",
+                    (expected != nullptr) ? expected->name () : "none", path,
+                    c.adjusted);
+            ret = 1;
+          }
+      }
+
+    // A file cannot be renamed to another file system.
+    const rename_case renames[] = {
+      { "/ram/a", "/ram/b", 0, 0, "/a", "/b" },
+      { "/ram/a", "/ram//d/b", 0, 0, "/a", "/d/b" },
+      { "/ram/a", "/ramdisk/b", -1, EXDEV, nullptr, nullptr },
+      { "/ramdisk/a", "/ram/b", -1, EXDEV, nullptr, nullptr },
+      { "/ram/a", "/ram/sub/b", -1, EXDEV, nullptr, nullptr },
+      { "/ram/a", "/b", -1, ENOENT, nullptr, nullptr },
+      { "/a", "/ram/b", -1, ENOENT, nullptr, nullptr },
+    };
+    for (auto&& c : renames)
+      {
+        for (auto* fs : all)
+          {
+            fs->impl ().existing_name = nullptr;
+            fs->impl ().new_name = nullptr;
+          }
+        errno = 0;
+        res = posix::rename (c.existing_name, c.new_name);
+        int err = errno;
+
+        bool is_ok = (res == ((c.index >= 0) ? 0 : -1)) && err == c.error;
+        const char* existing_name = nullptr;
+        const char* new_name = nullptr;
+        for (int i = 0; i < 4; ++i)
+          {
+            sim_fs_impl& impl = all[i]->impl ();
+            if (impl.existing_name != nullptr)
+              {
+                existing_name = impl.existing_name;
+                new_name = impl.new_name;
+                is_ok = is_ok && i == c.index;
+              }
+          }
+        if (!is_ok || !is_same (existing_name, c.adjusted_existing)
+            || !is_same (new_name, c.adjusted_new))
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - rename ('%s', '%s'): returned %d, errno %d, "
+                    "expected %d, renamed '%s' to '%s'\n",
+                    test_name, c.existing_name, c.new_name, res, err, c.error,
+                    printable (existing_name), printable (new_name));
+            ret = 1;
+          }
+      }
+
+    // If umount() fails, the file system remains mounted.
+    {
+      fs3.mount ("/");
+      const char* path = "/x";
+
+      errno = 0;
+      res = fs3.umount ();
+      int err = errno;
+      bool is_mounted = posix::file_system::identify_mounted (&path) == &fs3;
+      if (res != -1 || err != EBUSY || !is_mounted
+          || !is_same (fs3.mounted_path (), "/"))
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - umount() of the root, busy: returned %d, errno %d, "
+                  "expected %d, %s\n",
+                  test_name, res, err, EBUSY,
+                  is_mounted ? "mounted" : "not mounted");
+          ret = 1;
+        }
+
+      for (int i = 0; i < 2; ++i)
+        {
+          // First the device is not opened, then the implementation fails.
+          const bool is_closed = (i == 0);
+          const int expected = is_closed ? EBADF : EIO;
+          dev.impl ().is_opened = !is_closed;
+          fs0.impl ().umount_error = EIO;
+
+          errno = 0;
+          res = fs0.umount ();
+          err = errno;
+
+          path = "/ram/x";
+          is_mounted = posix::file_system::identify_mounted (&path) == &fs0;
+          if (res != -1 || err != expected || !is_mounted
+              || !is_same (fs0.mounted_path (), "/ram"))
+            {
+              // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+              printf ("%s - umount(), %s: returned %d, errno %d, expected "
+                      "%d, %s\n",
+                      test_name, is_closed ? "device closed" : "error", res,
+                      err, expected, is_mounted ? "mounted" : "not mounted");
+              ret = 1;
+            }
+        }
+      fs0.impl ().umount_error = 0;
+    }
+
+    // If there are no more file descriptors, the file is closed, and its
+    // object is reused.
+    {
+      posix::file_descriptors_manager fdm{ 1 };
+
+      posix::io* f1 = posix::open ("/ram/f1", 0);
+      errno = 0;
+      posix::io* f2 = posix::open ("/ram/f2", 0);
+      int err = errno;
+      posix::io* f3 = posix::open ("/ram/f3", 0);
+      if (f1 == nullptr || f2 != nullptr || f3 != nullptr || err == 0
+          || sim_file_impl::opened != 1 || sim_file_impl::objects != 2)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - open(), no more descriptors: returned %p, %p, and "
+                  "%p, expected null for the last two, errno %d, %d opened, "
+                  "expected 1, %d objects, expected 2\n",
+                  test_name, static_cast<void*> (f1), static_cast<void*> (f2),
+                  static_cast<void*> (f3), err, sim_file_impl::opened,
+                  sim_file_impl::objects);
+          ret = 1;
+        }
+      if (f1 != nullptr)
+        {
+          f1->close ();
+        }
+      fs0.deallocate_files<sim_file> ();
+      if (sim_file_impl::objects != 0)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - open(), no more descriptors: %d objects lost\n",
+                  test_name, sim_file_impl::objects);
+          ret = 1;
+        }
+    }
+
+    // The root must be the last.
+    for (auto* fs : all)
+      {
+        res = fs->umount ();
+        if (res != 0 || fs->mounted_path () != nullptr)
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - umount() of %s: returned %d, expected 0\n",
+                    test_name, fs->name (), res);
+            ret = 1;
+          }
+      }
+    const char* path = "/ram/x";
+    if (posix::file_system::identify_mounted (&path) != nullptr)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - umount(): still mounted\n", test_name);
+        ret = 1;
+      }
+
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - file systems ok\n", test_name);
+      }
+    return ret;
+  }
 } // namespace
 
 // ----------------------------------------------------------------------------
@@ -846,6 +1386,11 @@ test_unit_posix_io (void)
     }
 
   if (test_sockets () != 0)
+    {
+      return 1;
+    }
+
+  if (test_file_systems () != 0)
     {
       return 1;
     }
