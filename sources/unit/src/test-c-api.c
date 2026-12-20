@@ -85,6 +85,26 @@ test_idle_priority (void)
 
 // ----------------------------------------------------------------------------
 
+static int
+test_clocks (void)
+{
+  // The shortcut must read the same counter as the generic function.
+  os_clock_timestamp_t before = os_sysclock_steady_now ();
+  os_clock_timestamp_t generic
+      = os_clock_steady_now (os_clock_get_sysclock ());
+  os_clock_timestamp_t after = os_sysclock_steady_now ();
+
+  CHECK (generic >= before && generic <= after);
+
+  os_sysclock_sleep_for (2);
+  CHECK (os_sysclock_steady_now () >= before + 2);
+
+  printf ("%s - clocks ok\n", test_name);
+  return 0;
+}
+
+// ----------------------------------------------------------------------------
+
 // More than 255 messages, to use also the index 0xFF.
 #define QUEUE_MESSAGES (300u)
 
@@ -205,7 +225,8 @@ test_unit_c_api (void)
 
   printf ("\n%s - Functions\n", test_name);
 
-  if (test_idle_priority () != 0 || test_long_queue () != 0)
+  if (test_idle_priority () != 0 || test_clocks () != 0
+      || test_long_queue () != 0)
     {
       return 1;
     }

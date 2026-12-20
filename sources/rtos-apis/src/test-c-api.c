@@ -232,7 +232,7 @@ test_c_api (void)
     os_sysclock_sleep_until (ts + 2);
 
     // Return the number of ticks since startup.
-    ts = os_clock_steady_now (os_clock_get_sysclock ());
+    ts = os_sysclock_steady_now ();
 
     // An event may resume the thread before the timeout expire.
     os_sysclock_wait_for (2);
