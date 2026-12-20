@@ -16,6 +16,7 @@
 #include <cmsis-plus/rtos/os-c-api.h>
 
 #include <stdio.h>
+#include <string.h>
 
 #include <test-unit.h>
 
@@ -34,6 +35,51 @@ static void
 tmfunc_count (void* args __attribute__ ((unused)))
 {
   ++tm_count;
+}
+
+// Stops the test function with an error if the condition is false.
+#define CHECK(condition) \
+  do \
+    { \
+      if (!(condition)) \
+        { \
+          printf ("%s - line %d, failed: %s\n", test_name, __LINE__, \
+                  #condition); \
+          return 1; \
+        } \
+    } \
+  while (0)
+
+// ----------------------------------------------------------------------------
+
+static int
+test_idle_priority (void)
+{
+#if OS_BOOL_RTOS_THREAD_IDLE_PRIORITY_BELOW_IDLE
+  const os_thread_prio_t expected = os_thread_priority_idle - 1;
+#else
+  const os_thread_prio_t expected = os_thread_priority_idle;
+#endif
+
+  // The idle thread sets its priority when it first runs.
+  os_sysclock_sleep_for (2);
+
+  os_iterator_t end = os_children_threads_iter_end (NULL);
+  os_iterator_t it = os_children_threads_iter_begin (NULL);
+  while (it != end
+         && strcmp (os_thread_get_name (os_children_threads_iter_get (it)),
+                    "idle")
+                != 0)
+    {
+      it = os_children_threads_iter_next (it);
+    }
+
+  CHECK (it != end);
+  CHECK (os_thread_get_priority (os_children_threads_iter_get (it))
+         == expected);
+
+  printf ("%s - idle thread priority ok\n", test_name);
+  return 0;
 }
 
 // ----------------------------------------------------------------------------
@@ -91,6 +137,13 @@ test_unit_c_api (void)
   }
 
   printf ("%s - default one-shot and periodic timers ok\n", test_name);
+
+  printf ("\n%s - Functions\n", test_name);
+
+  if (test_idle_priority () != 0)
+    {
+      return 1;
+    }
 
   printf ("\n%s - done\n", test_name);
 

@@ -60,6 +60,9 @@
 #define OS_INCLUDE_RTOS_STATISTICS_THREAD_CONTEXT_SWITCHES (1)
 #define OS_INCLUDE_RTOS_STATISTICS_THREAD_CPU_CYCLES (1)
 
+// Explicitly disabled, to check that `(false)` does not enable it.
+#define OS_BOOL_RTOS_THREAD_IDLE_PRIORITY_BELOW_IDLE (false)
+
 // ----------------------------------------------------------------------------
 
 #if defined(USE_FREERTOS)
