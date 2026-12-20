@@ -26,6 +26,9 @@ extern "C"
   int
   test_unit_c_api (void);
 
+  int
+  test_unit_posix_io (void);
+
 #if defined(__cplusplus)
 }
 #endif

@@ -54,6 +54,13 @@ os_main (int argc __attribute__ ((unused)),
       errno = 0;
     }
 
+  if (ret == 0)
+    {
+      ret = test_unit_posix_io ();
+      printf ("errno=%d\n", errno);
+      errno = 0;
+    }
+
   printf ("done %d\n", ret);
   return ret;
 }

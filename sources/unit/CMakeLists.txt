@@ -81,7 +81,7 @@ add_library (test-unit-private-interface INTERFACE EXCLUDE_FROM_ALL)
 target_sources (
   test-unit-private-interface
   INTERFACE "src/main.cpp" "src/test-c-api.c" "src/test-memory.cpp"
-            "src/test-rtos.cpp"
+            "src/test-posix-io.cpp" "src/test-rtos.cpp"
 )
 
 # The full interface library: the public and the private parts, and the full

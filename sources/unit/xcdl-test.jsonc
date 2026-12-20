@@ -15,6 +15,7 @@
         "src/main.cpp",
         "src/test-c-api.c",
         "src/test-memory.cpp",
+        "src/test-posix-io.cpp",
         "src/test-rtos.cpp"
       ],
       "dependencies": [
