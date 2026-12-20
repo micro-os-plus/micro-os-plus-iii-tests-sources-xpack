@@ -1880,6 +1880,200 @@ namespace
 
   // --------------------------------------------------------------------------
 
+#pragma GCC diagnostic push
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif
+  struct sw_deferred_args
+  {
+    semaphore* sem;
+    bool volatile ran;
+  };
+#pragma GCC diagnostic pop
+
+  void*
+  sw_deferred_func (void* args)
+  {
+    sw_deferred_args& a = *static_cast<sw_deferred_args*> (args);
+    a.sem->wait ();
+    a.ran = true;
+    return nullptr;
+  }
+
+  // While the scheduler is locked, a switch requested by the thread remains
+  // pending, and it is done before the scheduler is unlocked.
+  int
+  sw_test_deferred (const char* name)
+  {
+    semaphore_binary sem{ "sw-sem", 0 };
+    sw_deferred_args a{};
+    a.sem = &sem;
+
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    thread th{ "th-sw", sw_deferred_func, &a, attr };
+
+    bool ran_locked;
+    bool pending_locked;
+    {
+      scheduler::critical_section scs;
+      sem.post ();
+      ran_locked = a.ran;
+      pending_locked = scheduler::is_reschedule_pending ();
+    }
+    bool ran_unlocked = a.ran;
+    bool pending_unlocked = scheduler::is_reschedule_pending ();
+    th.join ();
+
+    if (ran_locked || !pending_locked || !ran_unlocked || pending_unlocked)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - switch requested with the scheduler locked: locked, ran "
+                "%d, pending %d; unlocked, ran %d, pending %d\n",
+                name, ran_locked, pending_locked, ran_unlocked,
+                pending_unlocked);
+        return 1;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - switch requested with the scheduler locked ok\n", name);
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
+
+  using sw_queue = message_queue_inclusive<std::uintptr_t, 1>;
+
+#pragma GCC diagnostic push
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif
+  struct sw_queue_args
+  {
+    sw_queue* queue;
+    bool is_timed;
+    result_t volatile first_res;
+    result_t volatile second_res;
+    bool volatile second_done;
+    bool volatile in_order;
+  };
+#pragma GCC diagnostic pop
+
+  // The first thread, with the lower priority, waits until it can receive,
+  // or send; when it does, it wakes up the second one.
+  void*
+  sw_queue_receive_func (void* args)
+  {
+    sw_queue_args& a = *static_cast<sw_queue_args*> (args);
+    std::uintptr_t msg;
+    a.first_res = a.is_timed ? a.queue->timed_receive (&msg, sw_rescue_ticks)
+                             : a.queue->receive (&msg);
+    a.in_order = a.second_done;
+    return nullptr;
+  }
+
+  void*
+  sw_queue_send_func (void* args)
+  {
+    sw_queue_args& a = *static_cast<sw_queue_args*> (args);
+    std::uintptr_t msg = 1;
+    a.first_res = a.is_timed ? a.queue->timed_send (&msg, sw_rescue_ticks)
+                             : a.queue->send (&msg);
+    a.in_order = a.second_done;
+    return nullptr;
+  }
+
+  void*
+  sw_queue_second_send_func (void* args)
+  {
+    sw_queue_args& a = *static_cast<sw_queue_args*> (args);
+    std::uintptr_t msg = 2;
+    a.second_res = a.queue->timed_send (&msg, sw_rescue_ticks);
+    a.second_done = true;
+    return nullptr;
+  }
+
+  void*
+  sw_queue_second_receive_func (void* args)
+  {
+    sw_queue_args& a = *static_cast<sw_queue_args*> (args);
+    std::uintptr_t msg;
+    a.second_res = a.queue->timed_receive (&msg, sw_rescue_ticks);
+    a.second_done = true;
+    return nullptr;
+  }
+
+  // A thread which waits for a message, receives it, and by this allows a
+  // thread with a higher priority to send, must be preempted before
+  // receive() returns; the same for send(), with the roles exchanged.
+  int
+  sw_test_queue (const char* name)
+  {
+    int ret = 0;
+    for (int i = 0; i < 4; ++i)
+      {
+        bool is_send = (i & 1) != 0;
+
+        sw_queue queue{ "sw-mq" };
+        sw_queue_args a{};
+        a.queue = &queue;
+        a.is_timed = (i & 2) != 0;
+
+        std::uintptr_t msg = 0;
+        if (is_send)
+          {
+            queue.try_send (&msg);
+          }
+
+        // It starts to wait while this thread sleeps.
+        thread::attributes attr;
+        attr.th_priority = thread::priority::below_normal;
+        thread first{ "th-sw-1",
+                      is_send ? sw_queue_send_func : sw_queue_receive_func, &a,
+                      attr };
+        sysclock.sleep_for (2);
+
+        // Make the first thread ready; it cannot run yet.
+        result_t res
+            = is_send ? queue.try_receive (&msg) : queue.try_send (&msg);
+
+        // The second thread finds the queue as before, so it waits.
+        attr.th_priority = thread::priority::above_normal;
+        thread second{ "th-sw-2",
+                       is_send ? sw_queue_second_receive_func
+                               : sw_queue_second_send_func,
+                       &a, attr };
+
+        first.join ();
+        second.join ();
+
+        if (res != result::ok || a.first_res != result::ok
+            || a.second_res != result::ok || !a.in_order)
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - message queue %s%s() after a wait: results %d, %d, "
+                    "%d, the thread woken up ran %s\n",
+                    name, a.is_timed ? "timed_" : "",
+                    is_send ? "send" : "receive", static_cast<int> (res),
+                    static_cast<int> (a.first_res),
+                    static_cast<int> (a.second_res),
+                    a.in_order ? "in time" : "too late");
+            ret = 1;
+          }
+      }
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - message queue switches after a wait ok\n", name);
+      }
+    return ret;
+  }
+
+  // --------------------------------------------------------------------------
+
   int
   test_switches (const char* name)
   {
@@ -1887,8 +2081,8 @@ namespace
     printf ("\n%s - Context switches\n", name);
 
     int (*const tests[]) (const char*) = {
-      sw_test_raise, sw_test_raise_killed, sw_test_unlock,
-      sw_test_join,  sw_test_nested_ticks,
+      sw_test_raise,        sw_test_raise_killed, sw_test_unlock, sw_test_join,
+      sw_test_nested_ticks, sw_test_deferred,     sw_test_queue,
 #if defined(TEST_HAS_THREAD_EXCEPTIONS)
       sw_test_throw,
 #endif
