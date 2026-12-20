@@ -2997,6 +2997,45 @@ namespace
     return ret;
   }
 
+  // Reset by its owner, which then ends.
+  void*
+  pi_reset_func (void* args)
+  {
+    pi_link_args& a = *static_cast<pi_link_args*> (args);
+    thread& crt = this_thread::thread ();
+    a.wanted->lock ();
+    // Let the other thread start to wait.
+    sysclock.sleep_for (a.delay);
+    bool was_raised = crt.priority () == thread::priority::high;
+    a.wanted->reset ();
+    a.res = (was_raised && crt.priority () == thread::priority::above_normal)
+                ? result_t{ result::ok }
+                : result_t{ EINVAL };
+    return nullptr;
+  }
+
+  // After reset(), the previous owner neither owns the mutex, nor inherits
+  // the priority of the waiting threads, which are resumed.
+  int
+  pi_test_reset (const char* name)
+  {
+    mutex m1{ "pi-m1" };
+    pi_link_args a1{ nullptr, &m1, 3, 0, ENOTRECOVERABLE };
+    pi_link_args a2{ nullptr, &m1, 0, pi_rescue_ticks, ENOTRECOVERABLE };
+
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    thread th1{ "th-pi-r1", pi_reset_func, &a1, attr };
+    attr.th_priority = thread::priority::high;
+    thread th2{ "th-pi-r2", pi_link_func, &a2, attr };
+    th1.join ();
+    th2.join ();
+    int ret = pi_check_result (name, "priority of the owner after reset()",
+                               a1.res, result::ok);
+    ret |= pi_check_result (name, "lock() after reset()", a2.res, result::ok);
+    return ret;
+  }
+
   int
   test_priority_inheritance (const char* name)
   {
@@ -3004,9 +3043,9 @@ namespace
     printf ("\n%s - Priority inheritance\n", name);
 
     int (*const tests[]) (const char*)
-        = { pi_test_order,    pi_test_chain,    pi_test_chain_broken,
-            pi_test_deadlock, pi_test_priority, pi_test_try_lock,
-            pi_test_new_owner };
+        = { pi_test_order,     pi_test_chain,    pi_test_chain_broken,
+            pi_test_deadlock,  pi_test_priority, pi_test_try_lock,
+            pi_test_new_owner, pi_test_reset };
     // Run all of them, to report all the failures.
     int ret = 0;
     for (auto test : tests)
