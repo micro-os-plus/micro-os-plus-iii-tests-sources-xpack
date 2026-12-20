@@ -423,6 +423,16 @@ namespace
     int error;
   };
 
+  struct device_end_case
+  {
+    const char* what;
+    bool is_write;
+    off_t initial;
+    std::size_t length;
+    ssize_t expected;
+    int error;
+  };
+
   struct writev_case
   {
     const char* what;
@@ -1219,6 +1229,63 @@ namespace
             ret = 1;
           }
       }
+
+    // At the end of the device, only the available blocks are transferred.
+    const device_end_case end_cases[] = {
+      { "read(), all", false, size - 8, 8, 8, 0 },
+      { "read(), partial", false, size - 4, 8, 4, 0 },
+      { "read(), at the end", false, size, 8, 0, 0 },
+      { "read(), after the end", false, size + 4, 8, 0, 0 },
+      { "read(), not aligned", false, size - 4, 7, -1, EINVAL },
+      { "write(), all", true, size - 8, 8, 8, 0 },
+      { "write(), partial", true, size - 4, 8, 4, 0 },
+      { "write(), at the end", true, size, 8, -1, ENOSPC },
+      { "write(), after the end", true, size + 4, 8, -1, ENOSPC },
+    };
+    for (auto&& c : end_cases)
+      {
+        char buf[8]{};
+        dev.lseek (c.initial, SEEK_SET);
+        errno = 0;
+        ssize_t res = c.is_write ? dev.write (buf, c.length)
+                                 : dev.read (buf, c.length);
+        int err = errno;
+        off_t after = dev.lseek (0, SEEK_CUR);
+        if (res != c.expected || err != c.error
+            || after != c.initial + ((res > 0) ? static_cast<off_t> (res) : 0))
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - end of the device, %s: returned %d, expected %d, "
+                    "errno %d, expected %d, then at %ld\n",
+                    test_name, c.what, static_cast<int> (res),
+                    static_cast<int> (c.expected), err, c.error,
+                    static_cast<long> (after));
+            ret = 1;
+          }
+      }
+
+    // The sum of the block number and of the count overflows.
+    {
+      constexpr posix::block_device::blknum_t last
+          = std::numeric_limits<posix::block_device::blknum_t>::max ();
+      char buf[2 * sim_block_impl::block_size]{};
+      errno = 0;
+      ssize_t read_res = dev.read_block (buf, last, 2);
+      int read_err = errno;
+      errno = 0;
+      ssize_t write_res = dev.write_block (buf, last, 2);
+      int write_err = errno;
+      if (read_res != -1 || read_err != EINVAL || write_res != -1
+          || write_err != EINVAL)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - read_block() and write_block(), overflow: returned %d "
+                  "and %d, expected -1, errno %d and %d, expected %d\n",
+                  test_name, static_cast<int> (read_res),
+                  static_cast<int> (write_res), read_err, write_err, EINVAL);
+          ret = 1;
+        }
+    }
 
     // The size of 8 GB does not fit in 32 bits; the size of 2 GB does not
     // fit in a signed offset of 32 bits, but the last block does.
