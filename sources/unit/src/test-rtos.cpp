@@ -1331,6 +1331,95 @@ namespace
 
   // --------------------------------------------------------------------------
 
+  bool volatile sw_busy_stop;
+
+  void*
+  sw_busy_func (void* args __attribute__ ((unused)))
+  {
+    // The idle thread has a lower priority, so it does not run; the yield is
+    // necessary only for the ports without preemption.
+    while (!sw_busy_stop)
+      {
+        this_thread::yield ();
+      }
+    return nullptr;
+  }
+
+  void
+  sw_busy_rescue (void* args __attribute__ ((unused)))
+  {
+    sw_busy_stop = true;
+  }
+
+  void*
+  sw_join_func (void* args)
+  {
+    clock::duration_t ticks = *static_cast<const clock::duration_t*> (args);
+    if (ticks > 0)
+      {
+        sysclock.sleep_for (ticks);
+      }
+    return args;
+  }
+
+  // join() must not wait for the idle thread, which does not run while any
+  // other thread is busy, not even for one with a lower priority than the
+  // caller. Join a thread which already terminated, then one which
+  // terminates later.
+  int
+  sw_test_join (const char* name)
+  {
+    sw_busy_stop = false;
+    thread::attributes attr;
+    attr.th_priority = thread::priority::below_normal;
+    thread busy{ "th-sw-busy", sw_busy_func, nullptr, attr };
+
+    timer tm{ "sw-tm", sw_busy_rescue, nullptr };
+    tm.start (sw_rescue_ticks);
+
+    const std::array<clock::duration_t, 2> delays{ 0, 2 };
+    std::array<clock::duration_t, 2> elapsed{ 0, 0 };
+    bool values_ok = true;
+    attr.th_priority = thread::priority::above_normal;
+    for (std::size_t i = 0; i < 2; ++i)
+      {
+        clock::duration_t delay = delays[i];
+        // Runs at once, until it ends, or sleeps.
+        thread th{ "th-sw-join", sw_join_func, &delay, attr };
+
+        clock::timestamp_t begin = sysclock.now ();
+        void* value = nullptr;
+        result_t res = th.join (&value);
+        elapsed[i] = static_cast<clock::duration_t> (sysclock.now () - begin);
+        if (res != result::ok || value != &delay
+            || th.state () != thread::state::destroyed)
+          {
+            values_ok = false;
+          }
+      }
+
+    tm.stop ();
+    bool rescued = sw_busy_stop;
+    sw_busy_stop = true;
+    busy.join ();
+
+    if (rescued || !values_ok)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf (
+            "%s - join() with a busy thread: %u and %u ticks, results %s\n",
+            name, static_cast<unsigned int> (elapsed[0]),
+            static_cast<unsigned int> (elapsed[1]),
+            values_ok ? "ok" : "wrong");
+        return 1;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - join() with a busy thread ok\n", name);
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
+
   struct sw_kill_args
   {
     event_flags* evf;
@@ -1407,6 +1496,7 @@ namespace
       sw_test_raise,
       sw_test_raise_killed,
       sw_test_unlock,
+      sw_test_join,
     };
     // Run all of them, to report all the failures.
     int ret = 0;
