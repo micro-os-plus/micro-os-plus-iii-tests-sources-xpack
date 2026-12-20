@@ -27,6 +27,8 @@
 #include <cinttypes>
 #include <cstdint>
 #include <cstdio>
+#include <cxxabi.h>
+#include <exception>
 
 #include <test-unit.h>
 
@@ -1420,6 +1422,141 @@ namespace
 
   // --------------------------------------------------------------------------
 
+  // The exceptions need the state of each thread. The native builds use that
+  // of the host threads, so the POSIX port variant which runs all the
+  // threads on a single host thread (the one which does not define
+  // OS_HAS_PORT_CONTEXT_DESTROY) cannot separate them.
+#if defined(__cpp_exceptions) \
+    && (defined(OS_IS_CROSS_BUILD) || defined(OS_HAS_PORT_CONTEXT_DESTROY))
+
+#define TEST_HAS_THREAD_EXCEPTIONS
+
+  struct sw_throw_args
+  {
+    semaphore_binary* caught_sem;
+    semaphore_binary* again_sem;
+    int thrown;
+    int caught;
+    int caught_again;
+    int uncaught;
+  };
+
+  // Count the exceptions that this thread did not catch yet, while the
+  // stack is unwound.
+  class sw_throw_guard
+  {
+  public:
+    explicit sw_throw_guard (sw_throw_args& args) : args_{ args }
+    {
+    }
+
+    ~sw_throw_guard ()
+    {
+      args_.uncaught = std::uncaught_exceptions ();
+    }
+
+    sw_throw_guard (const sw_throw_guard&) = delete;
+    sw_throw_guard (sw_throw_guard&&) = delete;
+    sw_throw_guard&
+    operator= (const sw_throw_guard&)
+        = delete;
+    sw_throw_guard&
+    operator= (sw_throw_guard&&)
+        = delete;
+
+  private:
+    sw_throw_args& args_;
+  };
+
+  // Throw and catch an exception, switch to the other thread while it is
+  // handled, then throw it again.
+  void*
+  sw_throw_func (void* args)
+  {
+    sw_throw_args& a = *static_cast<sw_throw_args*> (args);
+    try
+      {
+        sw_throw_guard guard{ a };
+        throw a.thrown;
+      }
+    catch (int value)
+      {
+        a.caught = value;
+        a.caught_sem->post ();
+        a.again_sem->wait ();
+        try
+          {
+            throw;
+          }
+        catch (int value_again)
+          {
+            a.caught_again = value_again;
+          }
+      }
+    return nullptr;
+  }
+
+  // Each thread must find its own exceptions after a context switch in a
+  // `catch` block.
+  int
+  sw_test_throw (const char* name)
+  {
+    semaphore_binary caught_sem{ "sw-s1", 0 };
+    semaphore_binary again_sem{ "sw-s2", 0 };
+    sw_throw_args a1{ &caught_sem, &again_sem, 1, 0, 0, 0 };
+    sw_throw_args a2{ &caught_sem, &again_sem, 2, 0, 0, 0 };
+
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    // For the unwinder; static, since the heap may be too small for them.
+    using stack_array
+        = std::array<thread::stack::allocation_element_t,
+                     2 * port::stack::default_size_bytes
+                         / sizeof (thread::stack::allocation_element_t)>;
+    static stack_array stack1;
+    static stack_array stack2;
+    attr.th_stack_size_bytes = sizeof (stack_array);
+
+    // Both stop in the `catch` block, the second one last, then they
+    // continue in the order they started, not in the reverse one, as for
+    // nested blocks.
+    attr.th_stack_address = stack1.data ();
+    thread th1{ "th-sw1", sw_throw_func, &a1, attr };
+    attr.th_stack_address = stack2.data ();
+    thread th2{ "th-sw2", sw_throw_func, &a2, attr };
+    caught_sem.wait ();
+    again_sem.post ();
+    again_sem.post ();
+    th1.join ();
+    th2.join ();
+
+    int ret = 0;
+    for (const sw_throw_args* a : { &a1, &a2 })
+      {
+        if (a->caught != a->thrown || a->caught_again != a->thrown
+            || a->uncaught != 1)
+          {
+            // #pragma clang diagnostic ignored
+            // "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - exceptions in two threads: thrown %d, caught %d, "
+                    "then %d, uncaught %d\n",
+                    name, a->thrown, a->caught, a->caught_again, a->uncaught);
+            ret = 1;
+          }
+      }
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored
+        // "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - exceptions in two threads ok\n", name);
+      }
+    return ret;
+  }
+
+#endif
+
+  // --------------------------------------------------------------------------
+
   struct sw_kill_args
   {
     event_flags* evf;
@@ -1497,6 +1634,9 @@ namespace
       sw_test_raise_killed,
       sw_test_unlock,
       sw_test_join,
+#if defined(TEST_HAS_THREAD_EXCEPTIONS)
+      sw_test_throw,
+#endif
     };
     // Run all of them, to report all the failures.
     int ret = 0;
