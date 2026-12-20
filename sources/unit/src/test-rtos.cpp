@@ -2074,6 +2074,225 @@ namespace
 
   // --------------------------------------------------------------------------
 
+#pragma GCC diagnostic push
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif
+
+  using sw_pool = memory_pool_inclusive<std::uintptr_t, 1>;
+
+  // Not a scoped enumeration, to allow a default case.
+  enum : uint8_t
+  {
+    sw_next_mutex_lock,
+    sw_next_semaphore_wait,
+    sw_next_queue_receive,
+    sw_next_queue_send,
+    sw_next_pool_alloc,
+    // Killed before it runs.
+    sw_next_condvar_wait,
+    // Killed while it waits for the mutex, after it was signalled.
+    sw_next_condvar_relock
+  };
+
+  struct sw_next_objects
+  {
+    mutex mx{ "sw-k-mx" };
+    condition_variable cv{ "sw-k-cv" };
+    semaphore_counting sem{ "sw-k-sem", 2, 0 };
+    sw_queue receive_queue{ "sw-k-mqr" };
+    sw_queue send_queue{ "sw-k-mqs" };
+    sw_pool pool{ "sw-k-mp" };
+  };
+
+  struct sw_next_args
+  {
+    sw_next_objects* objects;
+    uint8_t kind;
+    result_t volatile res;
+  };
+
+  struct sw_next_case
+  {
+    uint8_t kind;
+    const char* what;
+  };
+#pragma GCC diagnostic pop
+
+  void*
+  sw_next_func (void* args)
+  {
+    sw_next_args& a = *static_cast<sw_next_args*> (args);
+    sw_next_objects& o = *a.objects;
+    std::uintptr_t msg = 1;
+    switch (a.kind)
+      {
+      case sw_next_mutex_lock:
+        a.res = o.mx.timed_lock (sw_rescue_ticks);
+        if (a.res == result::ok)
+          {
+            o.mx.unlock ();
+          }
+        break;
+
+      case sw_next_semaphore_wait:
+        a.res = o.sem.timed_wait (sw_rescue_ticks);
+        break;
+
+      case sw_next_queue_receive:
+        a.res = o.receive_queue.timed_receive (&msg, sw_rescue_ticks);
+        break;
+
+      case sw_next_queue_send:
+        a.res = o.send_queue.timed_send (&msg, sw_rescue_ticks);
+        break;
+
+      case sw_next_pool_alloc:
+        {
+          std::uintptr_t* block = o.pool.timed_alloc (sw_rescue_ticks);
+          a.res = (block != nullptr) ? result_t{ result::ok }
+                                     : result_t{ ETIMEDOUT };
+          if (block != nullptr)
+            {
+              o.pool.free (block);
+            }
+        }
+        break;
+
+      // The condition variables.
+      default:
+        o.mx.lock ();
+        a.res = o.cv.timed_wait (o.mx, sw_rescue_ticks);
+        o.mx.unlock ();
+        break;
+      }
+    return nullptr;
+  }
+
+  // unlock(), post(), and the other functions that resume a single thread;
+  // if that thread is killed before it uses the object, the next one must be
+  // resumed, otherwise it waits for an object which is available.
+  int
+  sw_test_next (const char* name)
+  {
+    const sw_next_case cases[] = {
+      { sw_next_mutex_lock, "mutex lock()" },
+      { sw_next_semaphore_wait, "semaphore wait()" },
+      { sw_next_queue_receive, "message queue receive()" },
+      { sw_next_queue_send, "message queue send()" },
+      { sw_next_pool_alloc, "memory pool alloc()" },
+      { sw_next_condvar_wait, "condition variable wait()" },
+      { sw_next_condvar_relock, "condition variable wait(), locking" },
+    };
+
+    int ret = 0;
+    for (auto&& c : cases)
+      {
+        sw_next_objects o;
+        std::uintptr_t msg = 1;
+        std::uintptr_t* block = nullptr;
+
+        // Make the object not available.
+        o.mx.lock ();
+        o.send_queue.try_send (&msg);
+        block = o.pool.try_alloc ();
+
+        sw_next_args args1{ &o, c.kind, ENOTRECOVERABLE };
+        sw_next_args args2{ &o, c.kind, ENOTRECOVERABLE };
+
+        bool is_condvar = c.kind == sw_next_condvar_wait
+                          || c.kind == sw_next_condvar_relock;
+        if (is_condvar)
+          {
+            o.mx.unlock ();
+          }
+
+        // Both start to wait while this thread sleeps, in this order.
+        thread::attributes attr;
+        attr.th_priority = thread::priority::below_normal;
+        thread first{ "th-sw-k1", sw_next_func, &args1, attr };
+        thread second{ "th-sw-k2", sw_next_func, &args2, attr };
+        sysclock.sleep_for (3);
+
+        if (c.kind == sw_next_condvar_relock)
+          {
+            o.mx.lock ();
+            o.cv.signal ();
+            // Let it wait for the mutex.
+            sysclock.sleep_for (2);
+            first.kill ();
+            o.mx.unlock ();
+          }
+        else
+          {
+            // ----- Enter critical section ---------------------------------
+            scheduler::critical_section scs;
+
+            // Make the first thread ready; it cannot run yet.
+            switch (c.kind)
+              {
+              case sw_next_mutex_lock:
+                o.mx.unlock ();
+                break;
+
+              case sw_next_semaphore_wait:
+                o.sem.post ();
+                break;
+
+              case sw_next_queue_receive:
+                o.receive_queue.try_send (&msg);
+                break;
+
+              case sw_next_queue_send:
+                o.send_queue.try_receive (&msg);
+                break;
+
+              case sw_next_pool_alloc:
+                o.pool.free (block);
+                block = nullptr;
+                break;
+
+              // The condition variables.
+              default:
+                o.cv.signal ();
+                break;
+              }
+            first.kill ();
+            // ----- Exit critical section ----------------------------------
+          }
+        second.join ();
+
+        if (block != nullptr)
+          {
+            o.pool.free (block);
+          }
+        if (!is_condvar && c.kind != sw_next_mutex_lock)
+          {
+            o.mx.unlock ();
+          }
+
+        if (args1.res != ENOTRECOVERABLE || args2.res != result::ok)
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - %s of the thread next to the killed one returned "
+                    "%d (the killed one %d)\n",
+                    name, c.what, static_cast<int> (args2.res),
+                    static_cast<int> (args1.res));
+            ret = 1;
+          }
+      }
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - wake-up of a killed thread passed on ok\n", name);
+      }
+    return ret;
+  }
+
+  // --------------------------------------------------------------------------
+
   int
   test_switches (const char* name)
   {
@@ -2082,7 +2301,7 @@ namespace
 
     int (*const tests[]) (const char*) = {
       sw_test_raise,        sw_test_raise_killed, sw_test_unlock, sw_test_join,
-      sw_test_nested_ticks, sw_test_deferred,     sw_test_queue,
+      sw_test_nested_ticks, sw_test_deferred,     sw_test_queue,  sw_test_next,
 #if defined(TEST_HAS_THREAD_EXCEPTIONS)
       sw_test_throw,
 #endif
