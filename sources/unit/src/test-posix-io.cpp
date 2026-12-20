@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <limits>
@@ -1159,7 +1160,7 @@ namespace
       errno = 0;
       sock = listen_sock.accept (nullptr, nullptr);
       err = errno;
-      if (sock != nullptr || err == 0 || new_impl2.close_count != 1)
+      if (sock != nullptr || err != EMFILE || new_impl2.close_count != 1)
         {
           // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
           printf ("%s - accept(), no more descriptors: returned %p, "
@@ -1387,6 +1388,168 @@ namespace
 
   // --------------------------------------------------------------------------
 
+  // Check the result and `errno` of the previous call; return 1 if wrong.
+  int
+  check_errno (const char* what, bool is_ok, int expected)
+  {
+    int err = errno;
+    if (is_ok && err == expected)
+      {
+        return 0;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - errno, %s: %s, errno %d, expected %d\n", test_name, what,
+            is_ok ? "correct result" : "wrong result", err, expected);
+    return 1;
+  }
+
+  int
+  test_errno (void)
+  {
+    int failed = 0;
+    char buf[sim_block_impl::block_size]{};
+
+    posix::file_descriptors_manager fdm{ 2 };
+    posix::block_device_implementable<sim_block_impl> dev{ "sim-block" };
+
+    // No device, and no file system.
+    errno = 0;
+    failed += check_errno ("open(), no file system",
+                           posix::open ("/nowhere/a", 0) == nullptr, ENOENT);
+    errno = 0;
+    failed += check_errno ("opendir(), no file system",
+                           posix::opendir ("/nowhere/a") == nullptr, ENOENT);
+    errno = 0;
+    failed
+        += check_errno ("opendir() of a device",
+                        posix::opendir ("/dev/sim-block") == nullptr, ENOTDIR);
+
+    // Successful calls must not change `errno`; the value is arbitrary.
+    errno = EDOM;
+    posix::io* io = posix::open ("/dev/sim-block", 0);
+    failed += check_errno ("open()", io == &dev, EDOM);
+    const int fd = dev.file_descriptor ();
+
+    errno = EDOM;
+    failed += check_errno ("write()", dev.write (buf, sizeof (buf)) > 0, EDOM);
+    errno = EDOM;
+    failed += check_errno ("lseek()", dev.lseek (0, SEEK_SET) == 0, EDOM);
+    errno = EDOM;
+    failed += check_errno ("read()", dev.read (buf, sizeof (buf)) > 0, EDOM);
+    errno = EDOM;
+    std::size_t block_size = 0;
+    failed += check_errno (
+        "ioctl()", dev.ioctl (static_cast<int> (BLKSSZGET), &block_size) == 0,
+        EDOM);
+
+    {
+      sim_fs fs{ "fs", dev };
+      errno = EDOM;
+      failed += check_errno ("mount()", fs.mount ("/ram") == 0, EDOM);
+      errno = EDOM;
+      failed += check_errno ("mkdir()", posix::mkdir ("/ram/a", 0) == 0, EDOM);
+      errno = EDOM;
+      failed += check_errno ("unlink()", posix::unlink ("/ram/a") == 0, EDOM);
+      errno = EDOM;
+      posix::io* f = posix::open ("/ram/f", 0);
+      failed += check_errno ("open() of a file", f != nullptr, EDOM);
+      if (f != nullptr)
+        {
+          errno = EDOM;
+          failed += check_errno ("close() of a file", f->close () == 0, EDOM);
+        }
+      fs.deallocate_files<sim_file> ();
+      errno = EDOM;
+      failed += check_errno ("umount()", fs.umount () == 0, EDOM);
+    }
+
+    {
+      errno = EDOM;
+      void* volatile mem = std::malloc (8);
+      failed += check_errno ("malloc()", mem != nullptr, EDOM);
+      errno = EDOM;
+      mem = std::realloc (mem, 16);
+      failed += check_errno ("realloc()", mem != nullptr, EDOM);
+      std::free (mem);
+      errno = EDOM;
+      mem = std::calloc (2, 8);
+      failed += check_errno ("calloc()", mem != nullptr, EDOM);
+      std::free (mem);
+    }
+
+    // The descriptors that are not sockets.
+    errno = 0;
+    failed += check_errno (
+        "socket(), not a socket",
+        posix::file_descriptors_manager::socket (fd) == nullptr, ENOTSOCK);
+    for (int invalid : { -1, 99 })
+      {
+        errno = 0;
+        failed += check_errno (
+            "socket(), invalid descriptor",
+            posix::file_descriptors_manager::socket (invalid) == nullptr,
+            EBADF);
+      }
+
+#if !defined(OS_USE_SEMIHOSTING_SYSCALLS)
+    errno = 0;
+    failed += check_errno ("__posix_bind(), not a socket",
+                           __posix_bind (fd, nullptr, 0) == -1, ENOTSOCK);
+    errno = 0;
+    failed += check_errno ("__posix_bind(), invalid descriptor",
+                           __posix_bind (99, nullptr, 0) == -1, EBADF);
+    errno = 0;
+    failed += check_errno ("__posix_sockatmark(), not a socket",
+                           __posix_sockatmark (fd) == -1, ENOTTY);
+
+    errno = 0;
+    failed += check_errno ("__posix_tcdrain(), not a terminal",
+                           __posix_tcdrain (fd) == -1, ENOTTY);
+    errno = 0;
+    failed += check_errno ("__posix_tcgetattr(), not a terminal",
+                           __posix_tcgetattr (fd, nullptr) == -1, ENOTTY);
+    errno = 0;
+    failed += check_errno ("__posix_tcsetattr(), not a terminal",
+                           __posix_tcsetattr (fd, 0, nullptr) == -1, ENOTTY);
+    errno = 0;
+    failed += check_errno ("__posix_tcflush(), not a terminal",
+                           __posix_tcflush (fd, 0) == -1, ENOTTY);
+    errno = 0;
+    failed += check_errno ("__posix_tcsendbreak(), not a terminal",
+                           __posix_tcsendbreak (fd, 0) == -1, ENOTTY);
+
+    errno = EDOM;
+    failed
+        += check_errno ("__posix_isatty (0)", __posix_isatty (0) == 1, EDOM);
+    errno = 0;
+    failed += check_errno ("__posix_isatty(), not a terminal",
+                           __posix_isatty (fd) == 0, ENOTTY);
+    for (int invalid : { -1, 99 })
+      {
+        errno = 0;
+        failed += check_errno ("__posix_isatty(), invalid descriptor",
+                               __posix_isatty (invalid) == 0, EBADF);
+      }
+#endif // !defined(OS_USE_SEMIHOSTING_SYSCALLS)
+
+    errno = EDOM;
+    failed += check_errno (
+        "__posix_readdir_r()",
+        __posix_readdir_r (nullptr, nullptr, nullptr) == ENOSYS, EDOM);
+
+    errno = EDOM;
+    failed += check_errno ("close()", dev.close () == 0, EDOM);
+
+    if (failed == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - errno ok\n", test_name);
+      }
+    return failed;
+  }
+
+  // --------------------------------------------------------------------------
+
   bool
   is_same (const char* s1, const char* s2)
   {
@@ -1604,7 +1767,7 @@ namespace
       posix::io* f2 = posix::open ("/ram/f2", 0);
       int err = errno;
       posix::io* f3 = posix::open ("/ram/f3", 0);
-      if (f1 == nullptr || f2 != nullptr || f3 != nullptr || err == 0
+      if (f1 == nullptr || f2 != nullptr || f3 != nullptr || err != EMFILE
           || sim_file_impl::opened != 1 || sim_file_impl::objects != 2)
         {
           // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
@@ -1678,6 +1841,11 @@ test_unit_posix_io (void)
     }
 
   if (test_block_devices () != 0)
+    {
+      return 1;
+    }
+
+  if (test_errno () != 0)
     {
       return 1;
     }
