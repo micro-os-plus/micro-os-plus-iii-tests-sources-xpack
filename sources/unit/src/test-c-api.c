@@ -373,6 +373,70 @@ test_memory (void)
 
 // ----------------------------------------------------------------------------
 
+static void
+tmfunc_links (void* args __attribute__ ((unused)))
+{
+}
+
+// The members of the C structures must be those of the C++ objects.
+static int
+test_structures (void)
+{
+  os_semaphore_t semaphore;
+  os_semaphore_counting_construct (&semaphore, "counting", 7, 3);
+  os_semaphore_wait (&semaphore);
+  os_semaphore_count_t max_count = semaphore.max_count;
+  os_semaphore_count_t initial_count = semaphore.initial_count;
+  os_semaphore_count_t count = semaphore.count;
+  os_semaphore_destruct (&semaphore);
+
+  CHECK (max_count == 7);
+  CHECK (initial_count == 3);
+  CHECK (count == 2);
+
+  os_mutex_t mutex;
+  os_mutex_construct (&mutex, "acquired", NULL);
+  size_t acquired = os_this_thread ()->acquired_mutexes;
+  os_mutex_lock (&mutex);
+  acquired = os_this_thread ()->acquired_mutexes - acquired;
+  os_mutex_unlock (&mutex);
+  os_mutex_destruct (&mutex);
+
+  CHECK (acquired == 1);
+
+  os_mutex_attr_t mutex_attr;
+  os_mutex_attr_init (&mutex_attr);
+  CHECK (mutex_attr.mx_max_count == os_mutex_max_count);
+
+#if !defined(OS_USE_RTOS_PORT_TIMER)
+  os_timer_t timer;
+  os_timer_construct (&timer, "links", tmfunc_links, NULL, NULL);
+  CHECK (timer.state == os_timer_state_initialized);
+  os_timer_start (&timer, 1000);
+
+  // The next node of the list must point back to the node of the timer.
+  os_irq_state_t state = os_irq_critical_enter ();
+  os_internal_double_list_links_t* next
+      = (os_internal_double_list_links_t*)timer.clock_node.next;
+  bool is_linked = (next->prev == (void*)&timer.clock_node.prev);
+  bool is_running = (timer.state == os_timer_state_running);
+  os_irq_critical_exit (state);
+
+  os_timer_stop (&timer);
+  bool is_stopped = (timer.state == os_timer_state_stopped);
+  os_timer_destruct (&timer);
+
+  CHECK (is_linked);
+  CHECK (is_running);
+  CHECK (is_stopped);
+#endif
+
+  printf ("%s - structures ok\n", test_name);
+  return 0;
+}
+
+// ----------------------------------------------------------------------------
+
 // More than 255 messages, to use also the index 0xFF.
 #define QUEUE_MESSAGES (300u)
 
@@ -496,7 +560,8 @@ test_unit_c_api (void)
   if (test_yield () != 0 || test_interrupt () != 0
       || test_thread_functions () != 0 || test_idle_priority () != 0
       || test_priority_inherited () != 0 || test_clocks () != 0
-      || test_memory () != 0 || test_long_queue () != 0)
+      || test_memory () != 0 || test_structures () != 0
+      || test_long_queue () != 0)
     {
       return 1;
     }
