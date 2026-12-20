@@ -26,13 +26,16 @@
 #include <cmsis-plus/posix-io/net-stack.h>
 #include <cmsis-plus/posix-io/socket.h>
 #include <cmsis-plus/posix-io/types.h>
+#include <cmsis-plus/posix/sys/ioctl.h>
 #include <cmsis-plus/posix/sys/uio.h>
 
 #include <cerrno>
 #include <cstdarg>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <limits>
 
 #include <test-unit.h>
@@ -155,6 +158,11 @@ namespace
 
     virtual int
     do_close (void) override;
+
+    // Change only the reported size, not the available data.
+    void
+    set_size (posix::block_device::blknum_t num_blocks,
+              std::size_t block_size_bytes);
 
     char data[device_size + 1]{};
     bool is_opened = true;
@@ -379,6 +387,8 @@ namespace
     const char* existing_name = nullptr;
     const char* new_name = nullptr;
     int umount_error = 0;
+    std::time_t access_time = 0;
+    std::time_t modification_time = 0;
   };
 
   using sim_fs = posix::file_system_implementable<sim_fs_impl>;
@@ -400,6 +410,17 @@ namespace
     int error;
     const char* adjusted_existing;
     const char* adjusted_new;
+  };
+
+  struct lseek_case
+  {
+    const char* what;
+    // The offset before the call.
+    off_t initial;
+    off_t offset;
+    int whence;
+    off_t expected;
+    int error;
   };
 
   struct writev_case
@@ -544,6 +565,14 @@ namespace
   sim_block_impl::do_close (void)
   {
     return 0;
+  }
+
+  void
+  sim_block_impl::set_size (posix::block_device::blknum_t num_blocks,
+                            std::size_t block_size_bytes)
+  {
+    num_blocks_ = num_blocks;
+    block_logical_size_bytes_ = block_size_bytes;
   }
 
   // --------------------------------------------------------------------------
@@ -858,6 +887,8 @@ namespace
   int
   sim_fs_impl::do_utime (const char* path, const /* struct */ utimbuf* times)
   {
+    access_time = times->actime;
+    modification_time = times->modtime;
     return 0;
   }
 
@@ -1142,6 +1173,153 @@ namespace
 
   // --------------------------------------------------------------------------
 
+  int
+  test_block_devices (void)
+  {
+    int ret = 0;
+
+    constexpr off_t size = static_cast<off_t> (device_size);
+    constexpr off_t max = std::numeric_limits<off_t>::max ();
+
+    posix::block_device_implementable<sim_block_impl> dev{ "sim-block" };
+
+    const lseek_case cases[] = {
+      { "SEEK_SET", 4, 8, SEEK_SET, 8, 0 },
+      { "SEEK_SET, beyond the end", 4, size + 4, SEEK_SET, size + 4, 0 },
+      { "SEEK_SET, negative", 4, -1, SEEK_SET, -1, EINVAL },
+      { "SEEK_CUR", 4, 8, SEEK_CUR, 12, 0 },
+      { "SEEK_CUR, backwards", 12, -8, SEEK_CUR, 4, 0 },
+      { "SEEK_CUR, negative", 4, -8, SEEK_CUR, -1, EINVAL },
+      { "SEEK_CUR, overflow", 4, max, SEEK_CUR, -1, EOVERFLOW },
+      { "SEEK_END", 4, 0, SEEK_END, size, 0 },
+      { "SEEK_END, backwards", 4, -4, SEEK_END, size - 4, 0 },
+      { "SEEK_END, beyond the end", 4, 4, SEEK_END, size + 4, 0 },
+      { "SEEK_END, negative", 4, -size - 1, SEEK_END, -1, EINVAL },
+      { "SEEK_END, overflow", 4, max, SEEK_END, -1, EOVERFLOW },
+      { "wrong whence", 4, 0, 99, -1, EINVAL },
+    };
+    for (auto&& c : cases)
+      {
+        dev.lseek (c.initial, SEEK_SET);
+        errno = 0;
+        off_t res = dev.lseek (c.offset, c.whence);
+        int err = errno;
+
+        // After an error, the offset remains unchanged.
+        off_t after = dev.lseek (0, SEEK_CUR);
+        if (res != c.expected || err != c.error
+            || after != ((c.error == 0) ? c.expected : c.initial))
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - lseek(), %s: returned %ld, expected %ld, errno %d, "
+                    "expected %d, then at %ld\n",
+                    test_name, c.what, static_cast<long> (res),
+                    static_cast<long> (c.expected), err, c.error,
+                    static_cast<long> (after));
+            ret = 1;
+          }
+      }
+
+    // The size of 8 GB does not fit in 32 bits; the size of 2 GB does not
+    // fit in a signed offset of 32 bits, but the last block does.
+    {
+      constexpr std::size_t large_block = 512;
+
+      dev.impl ().set_size (std::size_t{ 1 } << 24, large_block);
+      uint64_t device_bytes = 0;
+      int res = dev.ioctl (static_cast<int> (BLKGETSIZE64), &device_bytes);
+      if (res != 0 || device_bytes != (uint64_t{ 1 } << 33))
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - BLKGETSIZE64: returned %d, size %lu MB, expected "
+                  "8192\n",
+                  test_name, res,
+                  static_cast<unsigned long> (device_bytes >> 20));
+          ret = 1;
+        }
+
+      dev.impl ().set_size (std::size_t{ 1 } << 22, large_block);
+      constexpr off_t last = max - static_cast<off_t> (large_block) + 1;
+      constexpr bool is_small = (sizeof (off_t) == sizeof (int32_t));
+      errno = 0;
+      off_t end = dev.lseek (0, SEEK_END);
+      int err = errno;
+      off_t end_block
+          = dev.lseek (-static_cast<off_t> (large_block), SEEK_END);
+      bool is_ok
+          = is_small
+                ? (end == -1 && err == EOVERFLOW && end_block == last)
+                : (end > 0 && end_block > 0
+                   && end - end_block == static_cast<off_t> (large_block));
+      if (!is_ok)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - lseek(), 2 GB: returned %ld and %ld, errno %d\n",
+                  test_name, static_cast<long> (end),
+                  static_cast<long> (end_block), err);
+          ret = 1;
+        }
+
+      dev.impl ().set_size (device_size / sim_block_impl::block_size,
+                            sim_block_impl::block_size);
+    }
+
+#if !defined(OS_USE_SEMIHOSTING_SYSCALLS)
+    // The C function accepts block devices, but not character devices.
+    {
+      posix::file_descriptors_manager fdm{ 2 };
+
+      posix::char_device_implementable<sim_char_impl> char_dev{
+        "sim-char", device_size, device_size, false
+      };
+      int fd = posix::file_descriptors_manager::allocate (&dev);
+      int char_fd = posix::file_descriptors_manager::allocate (&char_dev);
+
+      // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+      std::memcpy (&dev.impl ().data[device_size - 4], "last", 4);
+      char buf[5]{};
+      errno = 0;
+      off_t res = __posix_lseek (fd, -4, SEEK_END);
+      int err = errno;
+      ssize_t count = __posix_read (fd, buf, 4);
+      // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+      if (res != size - 4 || count != 4 || std::strcmp (buf, "last") != 0)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - __posix_lseek(): returned %ld, expected %ld, errno "
+                  "%d, read '%s'\n",
+                  test_name, static_cast<long> (res),
+                  static_cast<long> (size - 4), err, buf);
+          ret = 1;
+        }
+
+      errno = 0;
+      res = __posix_lseek (char_fd, 0, SEEK_SET);
+      err = errno;
+      if (res != -1 || err != ESPIPE)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - __posix_lseek(), character device: returned %ld, "
+                  "errno %d, expected %d\n",
+                  test_name, static_cast<long> (res), err, ESPIPE);
+          ret = 1;
+        }
+
+      char_dev.close ();
+      dev.close ();
+    }
+#endif // !defined(OS_USE_SEMIHOSTING_SYSCALLS)
+
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - block devices ok\n", test_name);
+      }
+    return ret;
+  }
+
+  // --------------------------------------------------------------------------
+
   bool
   is_same (const char* s1, const char* s2)
   {
@@ -1258,6 +1436,48 @@ namespace
             ret = 1;
           }
       }
+
+    // With a null pointer, the times are set to the current time.
+    for (int i = 0; i < 2; ++i)
+      {
+        sim_fs_impl& impl = fs0.impl ();
+        impl.access_time = 0;
+        impl.modification_time = 0;
+
+        const std::time_t before = std::time (nullptr);
+        errno = 0;
+        res = (i == 0) ? posix::utime ("/ram/a", nullptr)
+                       : fs0.utime ("/a", nullptr);
+        int err = errno;
+        const std::time_t after = std::time (nullptr);
+
+        if (res != 0 || impl.access_time < before || impl.access_time > after
+            || impl.access_time != impl.modification_time)
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - utime() %d: returned %d, errno %d, times %ld and "
+                    "%ld, expected %ld\n",
+                    test_name, i, res, err,
+                    static_cast<long> (impl.access_time),
+                    static_cast<long> (impl.modification_time),
+                    static_cast<long> (before));
+            ret = 1;
+          }
+      }
+
+    {
+      /* struct */ utimbuf times{};
+      times.actime = 1;
+      times.modtime = 2;
+      res = posix::utime ("/ram/a", &times);
+      if (res != 0 || fs0.impl ().access_time != 1
+          || fs0.impl ().modification_time != 2)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - utime(): returned %d, expected 0\n", test_name, res);
+          ret = 1;
+        }
+    }
 
     // If umount() fails, the file system remains mounted.
     {
@@ -1386,6 +1606,11 @@ test_unit_posix_io (void)
     }
 
   if (test_sockets () != 0)
+    {
+      return 1;
+    }
+
+  if (test_block_devices () != 0)
     {
       return 1;
     }
