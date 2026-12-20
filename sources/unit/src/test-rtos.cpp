@@ -3481,6 +3481,193 @@ namespace
       }
     return ret;
   }
+
+  // --------------------------------------------------------------------------
+
+#pragma GCC diagnostic push
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif
+
+  enum class ceil_call : uint8_t
+  {
+    lock,
+    timed_lock,
+    try_lock
+  };
+
+  struct ceil_args
+  {
+    mutex* mx;
+    ceil_call call;
+    result_t volatile res;
+    bool volatile done;
+  };
+#pragma GCC diagnostic pop
+
+  const char*
+  ceil_name (ceil_call call)
+  {
+    return (call == ceil_call::lock)         ? "lock()"
+           : (call == ceil_call::timed_lock) ? "timed_lock()"
+                                             : "try_lock()";
+  }
+
+  void*
+  ceil_func (void* args)
+  {
+    ceil_args& a = *static_cast<ceil_args*> (args);
+    a.res = (a.call == ceil_call::lock)         ? a.mx->lock ()
+            : (a.call == ceil_call::timed_lock) ? a.mx->timed_lock (200)
+                                                : a.mx->try_lock ();
+    if (a.res == result::ok)
+      {
+        a.mx->unlock ();
+      }
+    a.done = true;
+    return nullptr;
+  }
+
+  // The priority ceiling is checked when a function is called, even if
+  // another thread owns the mutex, but not after a wait; a thread refused
+  // after the wait would leave the next one blocked, with the mutex free.
+  int
+  test_mutex_ceiling (const char* name)
+  {
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("\n%s - Priority ceilings\n", name);
+
+    int ret = 0;
+
+    mutex::attributes mx_attr;
+    mx_attr.mx_protocol = mutex::protocol::protect;
+    mx_attr.mx_priority_ceiling = thread::priority::high;
+
+    // The priority of the first of two waiting threads is raised above the
+    // ceiling; both must lock the mutex.
+    for (auto call : { ceil_call::lock, ceil_call::timed_lock })
+      {
+        mutex mx{ "cl-mx", mx_attr };
+        mx.lock ();
+
+        ceil_args a1{ &mx, call, ENOTRECOVERABLE, false };
+        ceil_args a2{ &mx, call, ENOTRECOVERABLE, false };
+        thread::attributes attr;
+        attr.th_priority = thread::priority::above_normal;
+        thread th1{ "th-cl1", ceil_func, &a1, attr };
+        thread th2{ "th-cl2", ceil_func, &a2, attr };
+        // Let them wait.
+        sysclock.sleep_for (3);
+        bool is_early = a1.done || a2.done;
+
+        th1.priority (thread::priority::realtime);
+        mx.unlock ();
+        sysclock.sleep_for (3);
+
+        bool is_blocked = !a2.done;
+        if (is_blocked)
+          {
+            // Wake the second thread, to end the test.
+            mx.lock ();
+            mx.unlock ();
+          }
+        th1.join ();
+        th2.join ();
+
+        if (is_early || is_blocked || a1.res != result::ok
+            || a2.res != result::ok)
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - %s, raised above the ceiling: returned %d and %d, "
+                    "expected 0%s%s\n",
+                    name, ceil_name (call), static_cast<int> (a1.res),
+                    static_cast<int> (a2.res), is_early ? ", too early" : "",
+                    is_blocked ? ", the second thread remained blocked" : "");
+            ret = 1;
+          }
+      }
+
+    // A thread above the ceiling is refused at once, with the mutex owned by
+    // another thread, or free.
+    for (auto call :
+         { ceil_call::lock, ceil_call::timed_lock, ceil_call::try_lock })
+      {
+        for (bool is_owned : { true, false })
+          {
+            mutex mx{ "cl-mx", mx_attr };
+            if (is_owned)
+              {
+                mx.lock ();
+              }
+
+            ceil_args a{ &mx, call, ENOTRECOVERABLE, false };
+            thread::attributes attr;
+            attr.th_priority = thread::priority::realtime;
+            // Above this thread, so it runs at once.
+            thread th{ "th-cl", ceil_func, &a, attr };
+            bool is_late = !a.done;
+            if (is_owned)
+              {
+                mx.unlock ();
+              }
+            th.join ();
+
+            if (is_late || a.res != EINVAL || mx.owner () != nullptr)
+              {
+                // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+                printf ("%s - %s above the ceiling, mutex %s: returned %d, "
+                        "expected %d%s\n",
+                        name, ceil_name (call), is_owned ? "owned" : "free",
+                        static_cast<int> (a.res), EINVAL,
+                        is_late ? ", after a wait" : "");
+                ret = 1;
+              }
+          }
+      }
+
+    // The owner may lock a recursive mutex again, even if its priority was
+    // raised above the ceiling meanwhile.
+    {
+      mx_attr.mx_type = mutex::type::recursive;
+      mutex mx{ "cl-mx", mx_attr };
+      thread& crt = this_thread::thread ();
+      thread::priority_t prio = crt.priority ();
+
+      mx.lock ();
+      crt.priority (thread::priority::realtime);
+      result_t res1 = mx.lock ();
+      result_t res2 = mx.try_lock ();
+      if (res2 == result::ok)
+        {
+          mx.unlock ();
+        }
+      if (res1 == result::ok)
+        {
+          mx.unlock ();
+        }
+      mx.unlock ();
+      crt.priority (prio);
+
+      if (res1 != result::ok || res2 != result::ok || mx.owner () != nullptr
+          || crt.priority () != prio)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - recursive mutex, owner above the ceiling: returned %d "
+                  "and %d, expected 0\n",
+                  name, static_cast<int> (res1), static_cast<int> (res2));
+          ret = 1;
+        }
+    }
+
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - priority ceilings ok\n", name);
+      }
+    return ret;
+  }
 } // namespace
 
 // ----------------------------------------------------------------------------
@@ -4542,6 +4729,13 @@ test_unit_rtos (void)
   // ==========================================================================
 
   if (test_late_waits (test_name) != 0)
+    {
+      return 1;
+    }
+
+  // ==========================================================================
+
+  if (test_mutex_ceiling (test_name) != 0)
     {
       return 1;
     }
