@@ -1807,6 +1807,79 @@ namespace
 
   // --------------------------------------------------------------------------
 
+  uint32_t volatile nt_calls;
+  uint32_t volatile nt_active;
+  uint32_t volatile nt_nested;
+
+  // Enable the interrupts in the tick handler, as `try_receive()` does, and
+  // remain there long enough for the next tick.
+  void
+  nt_timer_func (void* args __attribute__ ((unused)))
+  {
+    if (nt_active != 0)
+      {
+        nt_nested = nt_nested + 1;
+        return;
+      }
+    nt_calls = nt_calls + 1;
+    if (nt_calls > 3)
+      {
+        // Let the threads run.
+        return;
+      }
+    nt_active = 1;
+    {
+      interrupts::uncritical_section iucs;
+
+      // The high resolution clock may stop when the ticks are not
+      // processed, so limit also the number of tests.
+      clock::timestamp_t begin = hrclock.now ();
+      clock::timestamp_t ticks2 = 2 * hrclock.input_clock_frequency_hz ()
+                                  / clock_systick::frequency_hz;
+      for (uint32_t i = 0; i < 100000 && hrclock.now () - begin < ticks2; ++i)
+        {
+          __asm__ volatile ("" ::: "memory");
+        }
+    }
+    nt_active = 0;
+  }
+
+  // The tick cannot interrupt its own handler.
+  int
+  sw_test_nested_ticks (const char* name)
+  {
+    nt_calls = 0;
+    nt_active = 0;
+    nt_nested = 0;
+
+    timer tm{ "nt-tm", nt_timer_func, nullptr, timer::periodic_initializer };
+    tm.start (1);
+    sysclock.sleep_for (10);
+    tm.stop ();
+    if (tm.stop () != EAGAIN)
+      {
+        // #pragma clang diagnostic ignored
+        // "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - a stopped timer was stopped again\n", name);
+        return 1;
+      }
+
+    if (nt_nested != 0 || nt_calls < 3)
+      {
+        // #pragma clang diagnostic ignored
+        // "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - %u nested ticks, %u calls\n", name,
+                static_cast<unsigned int> (nt_nested),
+                static_cast<unsigned int> (nt_calls));
+        return 1;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - no nested ticks ok\n", name);
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
+
   int
   test_switches (const char* name)
   {
@@ -1814,10 +1887,8 @@ namespace
     printf ("\n%s - Context switches\n", name);
 
     int (*const tests[]) (const char*) = {
-      sw_test_raise,
-      sw_test_raise_killed,
-      sw_test_unlock,
-      sw_test_join,
+      sw_test_raise, sw_test_raise_killed, sw_test_unlock,
+      sw_test_join,  sw_test_nested_ticks,
 #if defined(TEST_HAS_THREAD_EXCEPTIONS)
       sw_test_throw,
 #endif
