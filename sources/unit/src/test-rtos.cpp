@@ -354,9 +354,9 @@ namespace
 
   // Waiters for the single wake-up tests: the releasing call wakes
   // only one waiter; if its deadline passes before it runs, it must still
-  // get the object. If it is interrupted before it runs, a semaphore token
-  // or a memory pool block, which are given directly to it, must be kept;
-  // a message queue wake-up must be passed on to the next waiter.
+  // get the object. If it is interrupted before it runs, the semaphore
+  // token, the memory pool block, or the message, which are given directly
+  // to it, must be kept.
 
   using lw_pool = memory_pool_inclusive<std::uintptr_t, 1>;
   using lw_queue = message_queue_inclusive<std::uintptr_t, 1>;
@@ -543,6 +543,27 @@ namespace
   // Long enough for a woken waiter to run and end.
   constexpr clock::duration_t ho_run_ticks = 2;
 
+  // The priority received by ho_receive_func().
+  message_queue::priority_t ho_mprio;
+
+  void*
+  ho_receive_func (void* args)
+  {
+    lw_args* p = static_cast<lw_args*> (args);
+    p->res = p->queue->receive (&p->msg, &ho_mprio);
+    p->done = true;
+    return nullptr;
+  }
+
+  void*
+  ho_send_func (void* args)
+  {
+    lw_args* p = static_cast<lw_args*> (args);
+    p->res = p->queue->send (&p->msg);
+    p->done = true;
+    return nullptr;
+  }
+
   int
   test_handoff (const char* name)
   {
@@ -697,6 +718,126 @@ namespace
       // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
       printf ("%s - memory pool block of a killed waiter passed on ok\n",
               name);
+    }
+
+    // A higher priority thread cannot take a message given to a waiting
+    // receiver, which also receives its priority.
+    {
+      lw_queue queue{ "mq-ho1" };
+      lw_args w{ nullptr,         nullptr, &queue, 0,
+                 ENOTRECOVERABLE, nullptr, 0,      false };
+      ho_mprio = 0;
+      thread th{ "th-ho7", ho_receive_func, &w, attr };
+      sysclock.sleep_for (ho_run_ticks);
+
+      std::uintptr_t m = 7;
+      queue.try_send (&m, 3);
+      std::uintptr_t r = 0;
+      result_t res = queue.try_receive (&r);
+
+      sysclock.sleep_for (ho_run_ticks);
+      if (!w.done)
+        {
+          // The message was taken; send another one, to end the waiter.
+          m = 8;
+          queue.try_send (&m);
+        }
+      th.join ();
+
+      if (res != EWOULDBLOCK || w.res != result::ok || w.msg != 7
+          || ho_mprio != 3)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - message queue try_receive() after send() returned "
+                  "%d, the waiter %d, message %u, priority %u\n",
+                  name, static_cast<int> (res), static_cast<int> (w.res),
+                  static_cast<unsigned int> (w.msg),
+                  static_cast<unsigned int> (ho_mprio));
+          return 1;
+        }
+      // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+      printf ("%s - message queue send() gives the message to the waiter "
+              "ok\n",
+              name);
+    }
+
+    // A higher priority thread cannot take the room made for a waiting
+    // sender.
+    {
+      lw_queue queue{ "mq-ho2" };
+      std::uintptr_t m = 1;
+      queue.try_send (&m);
+      lw_args w{ nullptr,         nullptr, &queue, 0,
+                 ENOTRECOVERABLE, nullptr, 2,      false };
+      thread th{ "th-ho8", ho_send_func, &w, attr };
+      sysclock.sleep_for (ho_run_ticks);
+
+      std::uintptr_t r1 = 0;
+      queue.try_receive (&r1);
+      m = 3;
+      result_t res = queue.try_send (&m);
+
+      sysclock.sleep_for (ho_run_ticks);
+      std::uintptr_t r2 = 0;
+      queue.try_receive (&r2);
+      // Let the waiter send, if the room was taken.
+      sysclock.sleep_for (ho_run_ticks);
+      th.join ();
+      std::uintptr_t r3 = 0;
+      queue.try_receive (&r3);
+
+      if (res != EWOULDBLOCK || w.res != result::ok || r1 != 1 || r2 != 2)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - message queue try_send() after receive() returned "
+                  "%d, the waiter %d, messages %u %u\n",
+                  name, static_cast<int> (res), static_cast<int> (w.res),
+                  static_cast<unsigned int> (r2),
+                  static_cast<unsigned int> (r3));
+          return 1;
+        }
+      // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+      printf ("%s - message queue receive() sends the message of the waiter "
+              "ok\n",
+              name);
+    }
+
+    // A message given to a receiver which is killed goes to the next
+    // receiver.
+    {
+      lw_queue queue{ "mq-ho3" };
+      lw_args w1{ nullptr,         nullptr, &queue, 0,
+                  ENOTRECOVERABLE, nullptr, 0,      false };
+      lw_args w2{ nullptr,         nullptr, &queue, 0,
+                  ENOTRECOVERABLE, nullptr, 0,      false };
+      thread th1{ "th-ho9", lw_queue_func, &w1, attr };
+      sysclock.sleep_for (ho_run_ticks);
+      thread th2{ "th-ho10", lw_queue_func, &w2, attr };
+      sysclock.sleep_for (ho_run_ticks);
+
+      // The message goes to th1, which cannot run before it is killed.
+      std::uintptr_t m = 5;
+      queue.try_send (&m);
+      th1.kill ();
+
+      sysclock.sleep_for (ho_run_ticks);
+      bool lost = !w2.done;
+      if (lost)
+        {
+          th2.interrupt ();
+        }
+      th2.join ();
+
+      if (w1.done || lost || w2.res != result::ok || w2.msg != 5
+          || queue.length () != 0)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - message of a killed receiver %s\n", name,
+                  lost ? "lost" : "not passed on");
+          return 1;
+        }
+      // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+      printf ("%s - message of a killed receiver passed on ok\n", name);
     }
 
     return 0;
@@ -2345,6 +2486,8 @@ namespace
         break;
 
       case sw_next_queue_send:
+        // Different from the message that fills the queue.
+        msg = 2;
         a.res = o.send_queue.timed_send (&msg, sw_rescue_ticks);
         break;
 
@@ -2407,7 +2550,10 @@ namespace
 
   // unlock(), post(), and the other functions that resume a single thread;
   // if that thread is killed before it uses the object, the next one must be
-  // resumed, otherwise it waits for an object which is available.
+  // resumed, or must receive the object given to the killed one, otherwise
+  // it waits for an object which is available. A waiting sender is an
+  // exception: try_receive() already sent its message, which must remain in
+  // the queue after it is killed.
   int
   sw_test_next (const char* name)
   {
@@ -2469,6 +2615,16 @@ namespace
             first.kill ();
             // ----- Exit critical section ----------------------------------
           }
+
+        bool is_sent = true;
+        if (c.kind == sw_next_queue_send)
+          {
+            // Take out the message of the killed thread, to make room for
+            // the next one.
+            std::uintptr_t m = 0;
+            is_sent
+                = (o.send_queue.try_receive (&m) == result::ok) && (m == 2);
+          }
         second.join ();
 
         if (block != nullptr)
@@ -2480,13 +2636,15 @@ namespace
             o.mx.unlock ();
           }
 
-        if (args1.res != ENOTRECOVERABLE || args2.res != result::ok)
+        if (args1.res != ENOTRECOVERABLE || args2.res != result::ok
+            || !is_sent)
           {
             // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
             printf ("%s - %s of the thread next to the killed one returned "
-                    "%d (the killed one %d)\n",
+                    "%d (the killed one %d%s)\n",
                     name, c.what, static_cast<int> (args2.res),
-                    static_cast<int> (args1.res));
+                    static_cast<int> (args1.res),
+                    is_sent ? "" : ", its message not in the queue");
             ret = 1;
           }
       }
@@ -4773,9 +4931,8 @@ test_unit_rtos (void)
   printf ("\n%s - Semaphores, memory pools and message queues\n", test_name);
 
   // A waiter woken by a single wake-up gets the object even if its deadline
-  // passes before it runs. If it is interrupted, it keeps a semaphore token
-  // or a memory pool block given to it, and passes a message queue wake-up
-  // on to the next waiter.
+  // passes before it runs. If it is interrupted, it keeps the semaphore
+  // token, the memory pool block, or the message given to it.
   {
     semaphore sem{ "sem-lw1" };
     lw_args a{ &sem, nullptr, nullptr, 5, ENOTRECOVERABLE, nullptr, 0, false };
@@ -4843,7 +5000,7 @@ test_unit_rtos (void)
       nullptr, nullptr, &queue, 0, ENOTRECOVERABLE, nullptr, 0, false
     };
     if (lw_run (test_name, "message queue timed_receive() interrupted",
-                lw_queue_func, lw_queue_release, a, c, true, false)
+                lw_queue_func, lw_queue_release, a, c, true, true)
         != 0)
       {
         return 1;
@@ -4859,7 +5016,7 @@ test_unit_rtos (void)
       nullptr, nullptr, &queue, 0, ENOTRECOVERABLE, nullptr, 0, false
     };
     if (lw_run (test_name, "message queue timed_receive() timeout",
-                lw_queue_func, lw_queue_release, a, c, false, false)
+                lw_queue_func, lw_queue_release, a, c, false, true)
         != 0)
       {
         return 1;
