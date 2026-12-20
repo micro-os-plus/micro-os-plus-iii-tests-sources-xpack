@@ -708,6 +708,20 @@ namespace
 
   // --------------------------------------------------------------------------
 
+  // The thread interrupted by the timer callback, and the result of the
+  // check that the callback runs in an interrupt handler.
+  thread* volatile interrupted_thread;
+  bool volatile interrupted_in_handler;
+
+  void
+  interrupted_thread_func (void* args __attribute__ ((unused)))
+  {
+    interrupted_in_handler = interrupts::in_handler_mode ();
+    interrupted_thread = scheduler::current_thread ();
+  }
+
+  // --------------------------------------------------------------------------
+
   // Threads for the kill() tests.
   void*
   kill_sleeper_func (void* args __attribute__ ((unused)))
@@ -1786,6 +1800,51 @@ test_unit_rtos (void)
 
     // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
     printf ("%s - periodic and one-shot timers ok\n", test_name);
+  }
+
+  {
+    // scheduler::current_thread() must return this thread when called from
+    // it, and the interrupted thread when called from an interrupt: first
+    // this one, which runs until the callback is called, and then another
+    // one (idle), while this thread sleeps.
+    thread* self = &this_thread::thread ();
+    if (scheduler::current_thread () != self)
+      {
+        printf ("%s - current_thread() is not this thread\n", test_name);
+        return 1;
+      }
+
+    timer tm{ "tm-crt", interrupted_thread_func, nullptr };
+
+    interrupted_thread = nullptr;
+    tm.start (2);
+    clock::timestamp_t begin = sysclock.now ();
+    while (interrupted_thread == nullptr && sysclock.now () - begin < 100)
+      {
+        // Busy wait, to be interrupted.
+      }
+    if (interrupted_thread != self || !interrupted_in_handler)
+      {
+        printf ("%s - current_thread() in a handler returned %p, expected "
+                "%p, in handler %d\n",
+                test_name, static_cast<void*> (interrupted_thread),
+                static_cast<void*> (self), interrupted_in_handler);
+        return 1;
+      }
+
+    interrupted_thread = nullptr;
+    tm.start (2);
+    sysclock.sleep_for (10);
+    if (interrupted_thread == nullptr || interrupted_thread == self)
+      {
+        printf ("%s - current_thread() in a handler, while this thread "
+                "sleeps, returned %p, this thread is %p\n",
+                test_name, static_cast<void*> (interrupted_thread),
+                static_cast<void*> (self));
+        return 1;
+      }
+
+    printf ("%s - current_thread() ok\n", test_name);
   }
 
   // ==========================================================================
