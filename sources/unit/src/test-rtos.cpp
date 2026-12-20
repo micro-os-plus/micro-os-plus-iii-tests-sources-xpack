@@ -25,10 +25,12 @@
 #include <algorithm>
 #include <array>
 #include <cinttypes>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cxxabi.h>
 #include <exception>
+#include <new>
 
 #include <test-unit.h>
 
@@ -2321,6 +2323,74 @@ namespace
 
   // --------------------------------------------------------------------------
 
+  void*
+  sw_joiner_func (void* args)
+  {
+    static_cast<thread*> (args)->join ();
+    return nullptr;
+  }
+
+  // Wait to be resumed, but not by the thread that ends.
+  void*
+  sw_suspend_func (void* args)
+  {
+    this_thread::suspend ();
+    *static_cast<bool volatile*> (args) = true;
+    return nullptr;
+  }
+
+  // If a thread that waits in join() is killed, the other thread must not use
+  // it when it ends; another thread may exist at the same address.
+  int
+  sw_test_join_killed (const char* name)
+  {
+    clock::duration_t delay = 5;
+    bool volatile resumed = false;
+
+    thread target{ "th-sw-jk-target", sw_join_func, &delay };
+
+    alignas (thread) std::byte storage[sizeof (thread)];
+    void* address = storage;
+
+    thread* joiner
+        = new (address) thread{ "th-sw-jk-joiner", sw_joiner_func, &target };
+    sysclock.sleep_for (2);
+    joiner->kill ();
+    joiner->~thread ();
+
+    thread* other = new (address) thread{ "th-sw-jk-other", sw_suspend_func,
+                                          const_cast<bool*> (&resumed) };
+
+    // Let the target end before joining it, otherwise the new join() would
+    // replace the killed thread.
+    sysclock.sleep_for (delay + 5);
+    bool was_resumed = resumed;
+
+    // The thread can still be joined.
+    void* value = nullptr;
+    result_t res = target.join (&value);
+
+    other->resume ();
+    other->join ();
+    bool is_ended = resumed;
+    other->~thread ();
+
+    if (was_resumed || !is_ended || res != result::ok || value != &delay)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - thread killed in join(): another one was %s, join() "
+                "returned %d\n",
+                name, was_resumed ? "resumed" : "not resumed",
+                static_cast<int> (res));
+        return 1;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - thread killed in join() ok\n", name);
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
+
   int
   test_switches (const char* name)
   {
@@ -2328,8 +2398,9 @@ namespace
     printf ("\n%s - Context switches\n", name);
 
     int (*const tests[]) (const char*) = {
-      sw_test_raise,        sw_test_raise_killed, sw_test_unlock, sw_test_join,
-      sw_test_nested_ticks, sw_test_deferred,     sw_test_queue,  sw_test_next,
+      sw_test_raise, sw_test_raise_killed, sw_test_unlock,
+      sw_test_join,  sw_test_nested_ticks, sw_test_deferred,
+      sw_test_queue, sw_test_next,         sw_test_join_killed,
 #if defined(TEST_HAS_THREAD_EXCEPTIONS)
       sw_test_throw,
 #endif
