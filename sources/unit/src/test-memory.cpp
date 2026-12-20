@@ -19,6 +19,7 @@
 
 #include <cmsis-plus/rtos/os.h>
 #include <cmsis-plus/memory/block-pool.h>
+#include <cmsis-plus/memory/lifo.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -131,6 +132,32 @@ test_unit_memory (void)
         return 1;
       }
     printf ("%s - block_pool::usable_size() ok\n", __func__);
+  }
+
+  // The LIFO allocators with their own arena; the constructor with a name
+  // was declared, but not defined, so they failed to link.
+  {
+    os::memory::lifo_inclusive<200> inclusive{ "lifo" };
+    os::memory::lifo_allocated<> allocated{ "lifo-alloc", 200 };
+
+    os::rtos::memory::memory_resource* const resources[]
+        = { &inclusive, &allocated };
+    for (os::rtos::memory::memory_resource* resource : resources)
+      {
+        void* p1 = resource->allocate (16);
+        void* p2 = resource->allocate (16);
+        bool is_ok = (p1 != nullptr && p2 != nullptr && p1 != p2);
+        resource->deallocate (p1, 16);
+        resource->deallocate (p2, 16);
+        is_ok = is_ok && (resource->allocated_bytes () == 0);
+        if (!is_ok)
+          {
+            printf ("%s - %s::allocate() failed\n", __func__,
+                    resource->name ());
+            return 1;
+          }
+      }
+    printf ("%s - named lifo allocators ok\n", __func__);
   }
 
   return 0;
