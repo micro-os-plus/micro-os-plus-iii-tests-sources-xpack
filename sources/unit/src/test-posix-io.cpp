@@ -19,6 +19,11 @@
 
 #include <cmsis-plus/posix-io/block-device.h>
 #include <cmsis-plus/posix-io/char-device.h>
+#include <cmsis-plus/posix-io/file-descriptors-manager.h>
+#include <cmsis-plus/posix-io/net-interface.h>
+#include <cmsis-plus/posix-io/net-stack.h>
+#include <cmsis-plus/posix-io/socket.h>
+#include <cmsis-plus/posix-io/types.h>
 #include <cmsis-plus/posix/sys/uio.h>
 
 #include <cerrno>
@@ -26,6 +31,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 #include <test-unit.h>
 
@@ -149,6 +155,112 @@ namespace
     do_close (void) override;
 
     char data[device_size + 1]{};
+  };
+
+  // A socket which only accepts connections; `accept()` returns the given
+  // socket, or the error.
+  class sim_socket_impl : public posix::socket_impl
+  {
+  public:
+    sim_socket_impl (void);
+
+    sim_socket_impl (const sim_socket_impl&) = delete;
+    sim_socket_impl (sim_socket_impl&&) = delete;
+    sim_socket_impl&
+    operator= (const sim_socket_impl&)
+        = delete;
+    sim_socket_impl&
+    operator= (sim_socket_impl&&)
+        = delete;
+
+    virtual ~sim_socket_impl () override;
+
+    virtual bool
+    do_is_opened (void) override;
+
+    virtual int
+    do_close (void) override;
+
+    virtual class posix::socket*
+    do_accept (/* struct */ sockaddr* address,
+               socklen_t* address_len) override;
+
+    virtual int
+    do_bind (const /* struct */ sockaddr* address,
+             socklen_t address_len) override;
+
+    virtual int
+    do_connect (const /* struct */ sockaddr* address,
+                socklen_t address_len) override;
+
+    virtual int
+    do_getpeername (/* struct */ sockaddr* address,
+                    socklen_t* address_len) override;
+
+    virtual int
+    do_getsockname (/* struct */ sockaddr* address,
+                    socklen_t* address_len) override;
+
+    virtual int
+    do_getsockopt (int level, int option_name, void* option_value,
+                   socklen_t* option_len) override;
+
+    virtual int
+    do_listen (int backlog) override;
+
+    virtual ssize_t
+    do_recv (void* buffer, size_t length, int flags) override;
+
+    virtual ssize_t
+    do_recvfrom (void* buffer, size_t length, int flags,
+                 /* struct */ sockaddr* address,
+                 socklen_t* address_len) override;
+
+    virtual ssize_t
+    do_recvmsg (/* struct */ msghdr* message, int flags) override;
+
+    virtual ssize_t
+    do_send (const void* buffer, size_t length, int flags) override;
+
+    virtual ssize_t
+    do_sendmsg (const /* struct */ msghdr* message, int flags) override;
+
+    virtual ssize_t
+    do_sendto (const void* message, size_t length, int flags,
+               const /* struct */ sockaddr* dest_addr,
+               socklen_t dest_len) override;
+
+    virtual int
+    do_setsockopt (int level, int option_name, const void* option_value,
+                   socklen_t option_len) override;
+
+    virtual int
+    do_shutdown (int how) override;
+
+    virtual int
+    do_sockatmark (void) override;
+
+    virtual ssize_t
+    do_read (void* buf, std::size_t nbyte) override;
+
+    virtual ssize_t
+    do_write (const void* buf, std::size_t nbyte) override;
+
+    virtual off_t
+    do_lseek (off_t offset, int whence) override;
+
+    class posix::socket* accepted = nullptr;
+    int error = 0;
+    int close_count = 0;
+  };
+
+  class sim_net_stack_impl : public posix::net_stack_impl
+  {
+  public:
+    sim_net_stack_impl (posix::net_interface& interface);
+
+    virtual class posix::socket*
+    do_socket (int domain, int type, int protocol) override;
   };
 
   struct writev_case
@@ -295,6 +407,171 @@ namespace
     return 0;
   }
 
+  // --------------------------------------------------------------------------
+
+  sim_socket_impl::sim_socket_impl (void)
+  {
+  }
+
+  sim_socket_impl::~sim_socket_impl ()
+  {
+  }
+
+  bool
+  sim_socket_impl::do_is_opened (void)
+  {
+    return close_count == 0;
+  }
+
+  int
+  sim_socket_impl::do_close (void)
+  {
+    ++close_count;
+    return 0;
+  }
+
+  class posix::socket*
+  sim_socket_impl::do_accept (/* struct */ sockaddr* address,
+                              socklen_t* address_len)
+  {
+    if (accepted == nullptr)
+      {
+        errno = error;
+      }
+    return accepted;
+  }
+
+  int
+  sim_socket_impl::do_bind (const /* struct */ sockaddr* address,
+                            socklen_t address_len)
+  {
+    return 0;
+  }
+
+  int
+  sim_socket_impl::do_connect (const /* struct */ sockaddr* address,
+                               socklen_t address_len)
+  {
+    return 0;
+  }
+
+  int
+  sim_socket_impl::do_getpeername (/* struct */ sockaddr* address,
+                                   socklen_t* address_len)
+  {
+    return 0;
+  }
+
+  int
+  sim_socket_impl::do_getsockname (/* struct */ sockaddr* address,
+                                   socklen_t* address_len)
+  {
+    return 0;
+  }
+
+  int
+  sim_socket_impl::do_getsockopt (int level, int option_name,
+                                  void* option_value, socklen_t* option_len)
+  {
+    return 0;
+  }
+
+  int
+  sim_socket_impl::do_listen (int backlog)
+  {
+    return 0;
+  }
+
+  ssize_t
+  sim_socket_impl::do_recv (void* buffer, size_t length, int flags)
+  {
+    return 0;
+  }
+
+  ssize_t
+  sim_socket_impl::do_recvfrom (void* buffer, size_t length, int flags,
+                                /* struct */ sockaddr* address,
+                                socklen_t* address_len)
+  {
+    return 0;
+  }
+
+  ssize_t
+  sim_socket_impl::do_recvmsg (/* struct */ msghdr* message, int flags)
+  {
+    return 0;
+  }
+
+  ssize_t
+  sim_socket_impl::do_send (const void* buffer, size_t length, int flags)
+  {
+    return 0;
+  }
+
+  ssize_t
+  sim_socket_impl::do_sendmsg (const /* struct */ msghdr* message, int flags)
+  {
+    return 0;
+  }
+
+  ssize_t
+  sim_socket_impl::do_sendto (const void* message, size_t length, int flags,
+                              const /* struct */ sockaddr* dest_addr,
+                              socklen_t dest_len)
+  {
+    return 0;
+  }
+
+  int
+  sim_socket_impl::do_setsockopt (int level, int option_name,
+                                  const void* option_value,
+                                  socklen_t option_len)
+  {
+    return 0;
+  }
+
+  int
+  sim_socket_impl::do_shutdown (int how)
+  {
+    return 0;
+  }
+
+  int
+  sim_socket_impl::do_sockatmark (void)
+  {
+    return 0;
+  }
+
+  ssize_t
+  sim_socket_impl::do_read (void* buf, std::size_t nbyte)
+  {
+    return 0;
+  }
+
+  ssize_t
+  sim_socket_impl::do_write (const void* buf, std::size_t nbyte)
+  {
+    return 0;
+  }
+
+  off_t
+  sim_socket_impl::do_lseek (off_t offset, int whence)
+  {
+    return 0;
+  }
+
+  sim_net_stack_impl::sim_net_stack_impl (posix::net_interface& interface)
+      : posix::net_stack_impl{ interface }
+  {
+  }
+
+  class posix::socket*
+  sim_net_stack_impl::do_socket (int domain, int type, int protocol)
+  {
+    errno = EAFNOSUPPORT;
+    return nullptr;
+  }
+
 #pragma GCC diagnostic pop
 
   // --------------------------------------------------------------------------
@@ -390,10 +667,166 @@ namespace
         }
     }
 
+    // If the sum of the lengths overflows, nothing is written; the buffers
+    // are not accessed.
+    {
+      constexpr std::size_t max
+          = static_cast<std::size_t> (std::numeric_limits<ssize_t>::max ());
+      posix::char_device_implementable<sim_char_impl> dev{ "sim-char",
+                                                           device_size,
+                                                           device_size, true };
+      const iovec iov[][2] = {
+        { { b1, 4 }, { b2, max - 3 } },
+        { { b1, 4 }, { b2, std::numeric_limits<std::size_t>::max () } },
+        { { b1, max + 1 }, { b2, 2 } },
+      };
+      for (auto&& v : iov)
+        {
+          errno = 0;
+          ssize_t res = dev.writev (v, 2);
+          int err = errno;
+          if (res != -1 || err != EINVAL || dev.impl ().count != 0)
+            {
+              // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+              printf ("%s - writev(), length overflow: returned %d, "
+                      "expected -1, errno %d, expected %d, written %u\n",
+                      test_name, static_cast<int> (res), err, EINVAL,
+                      static_cast<unsigned int> (dev.impl ().count));
+              ret = 1;
+            }
+        }
+    }
+
     if (ret == 0)
       {
         // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
         printf ("%s - writev() ok\n", test_name);
+      }
+    return ret;
+  }
+
+  // --------------------------------------------------------------------------
+
+  // socket() and accept() return a null pointer, or -1, and set errno, if
+  // there is no new socket.
+  int
+  test_sockets (void)
+  {
+    int ret = 0;
+
+    // Until a network stack is registered, no address family is supported.
+    {
+      errno = 0;
+      class posix::socket* sock = posix::socket (1, 1, 0);
+      int err = errno;
+      if (sock != nullptr || err != EAFNOSUPPORT)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - socket(): returned %p, expected null, errno %d, "
+                  "expected %d\n",
+                  test_name, static_cast<void*> (sock), err, EAFNOSUPPORT);
+          ret = 1;
+        }
+
+#if !defined(OS_USE_SEMIHOSTING_SYSCALLS)
+      errno = 0;
+      int fd = __posix_socket (1, 1, 0);
+      err = errno;
+      if (fd != -1 || err != EAFNOSUPPORT)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - __posix_socket(): returned %d, expected -1, errno "
+                  "%d, expected %d\n",
+                  test_name, fd, err, EAFNOSUPPORT);
+          ret = 1;
+        }
+#endif // !defined(OS_USE_SEMIHOSTING_SYSCALLS)
+    }
+
+    {
+      // Enough for the listening socket and one accepted socket.
+      posix::file_descriptors_manager fdm{ 2 };
+
+      // The network interfaces cannot be constructed yet; the stack only
+      // keeps a reference, which is not used.
+      alignas (posix::net_interface)
+          std::byte interface_storage[sizeof (posix::net_interface)]{};
+      void* storage = interface_storage;
+      sim_net_stack_impl stack_impl{ *static_cast<posix::net_interface*> (
+          storage) };
+      posix::net_stack stack{ stack_impl, "sim-net" };
+
+      sim_socket_impl listen_impl;
+      class posix::socket listen_sock{ listen_impl, stack };
+      int listen_fd = posix::file_descriptors_manager::allocate (&listen_sock);
+
+      sim_socket_impl new_impl1;
+      class posix::socket new_sock1{ new_impl1, stack };
+      sim_socket_impl new_impl2;
+      class posix::socket new_sock2{ new_impl2, stack };
+
+      // The implementation returns an error.
+      listen_impl.error = ECONNABORTED;
+      errno = 0;
+      class posix::socket* sock = listen_sock.accept (nullptr, nullptr);
+      int err = errno;
+      bool is_ok = (listen_fd >= 0 && sock == nullptr && err == ECONNABORTED);
+
+#if !defined(OS_USE_SEMIHOSTING_SYSCALLS)
+      errno = 0;
+      int fd = __posix_accept (listen_fd, nullptr, nullptr);
+      err = errno;
+      is_ok = is_ok && fd == -1 && err == ECONNABORTED;
+#endif // !defined(OS_USE_SEMIHOSTING_SYSCALLS)
+      if (!is_ok)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - accept(), error: returned %p, expected null, errno "
+                  "%d, expected %d\n",
+                  test_name, static_cast<void*> (sock), err, ECONNABORTED);
+          ret = 1;
+        }
+
+      // Successful.
+      listen_impl.accepted = &new_sock1;
+#if !defined(OS_USE_SEMIHOSTING_SYSCALLS)
+      fd = __posix_accept (listen_fd, nullptr, nullptr);
+#else
+      sock = listen_sock.accept (nullptr, nullptr);
+      int fd = (sock != nullptr) ? sock->file_descriptor () : -1;
+#endif // !defined(OS_USE_SEMIHOSTING_SYSCALLS)
+      if (fd < 0 || fd != new_sock1.file_descriptor ()
+          || posix::file_descriptors_manager::socket (fd) != &new_sock1)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - accept(): returned the descriptor %d, expected %d\n",
+                  test_name, fd, new_sock1.file_descriptor ());
+          ret = 1;
+        }
+
+      // No more file descriptors; the new socket is closed.
+      listen_impl.accepted = &new_sock2;
+      errno = 0;
+      sock = listen_sock.accept (nullptr, nullptr);
+      err = errno;
+      if (sock != nullptr || err == 0 || new_impl2.close_count != 1)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - accept(), no more descriptors: returned %p, "
+                  "expected null, errno %d, closed %d times\n",
+                  test_name, static_cast<void*> (sock), err,
+                  new_impl2.close_count);
+          ret = 1;
+        }
+
+      new_sock1.close ();
+      listen_sock.close ();
+    }
+
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - socket() and accept() ok\n", test_name);
       }
     return ret;
   }
@@ -408,6 +841,11 @@ test_unit_posix_io (void)
   printf ("\n%s - started\n", test_name);
 
   if (test_writev () != 0)
+    {
+      return 1;
+    }
+
+  if (test_sockets () != 0)
     {
       return 1;
     }
