@@ -1557,6 +1557,97 @@ namespace
 
   // --------------------------------------------------------------------------
 
+  // The native builds use the guards of the host library.
+#if defined(OS_IS_CROSS_BUILD)
+
+  struct sw_guard_args
+  {
+    abi::__guard guard;
+    int volatile value;
+    int must_abort;
+  };
+
+  // What the compiler generates for a local static object, with a
+  // constructor which lasts several ticks. The functions are called
+  // explicitly since the tests are built with `-fno-threadsafe-statics`.
+  void*
+  sw_guard_func (void* args)
+  {
+    sw_guard_args& a = *static_cast<sw_guard_args*> (args);
+    if (abi::__cxa_guard_acquire (&a.guard) != 0)
+      {
+        sysclock.sleep_for (3);
+        if (a.must_abort != 0)
+          {
+            abi::__cxa_guard_abort (&a.guard);
+          }
+        else
+          {
+            a.value = a.value + 1;
+            abi::__cxa_guard_release (&a.guard);
+          }
+      }
+    return nullptr;
+  }
+
+  // While a thread initialises a local static object, the others must wait;
+  // if it fails, one of them must do it.
+  int
+  sw_test_guard (const char* name)
+  {
+    int ret = 0;
+    for (bool must_abort : { false, true })
+      {
+        static sw_guard_args a;
+        a.guard = 0;
+        a.value = 0;
+        a.must_abort = must_abort ? 1 : 0;
+
+        thread::attributes attr;
+        attr.th_priority = thread::priority::above_normal;
+        thread th{ "th-sw", sw_guard_func, &a, attr };
+
+        // The pending interruption must neither prevent the wait, nor be
+        // lost.
+        this_thread::thread ().interrupt ();
+        int must_init = abi::__cxa_guard_acquire (&a.guard);
+        bool interrupted = this_thread::thread ().interrupt (false);
+        int value = a.value;
+        if (must_init != 0)
+          {
+            abi::__cxa_guard_release (&a.guard);
+          }
+        th.join ();
+
+        // The compiler generates a test of the first byte, or, with the Arm
+        // EABI, of bit 0; they are the same for little endian.
+        bool is_done = (a.guard & 1) != 0;
+        if (must_init != (must_abort ? 1 : 0) || value != (must_abort ? 0 : 1)
+            || !interrupted || !is_done
+            || abi::__cxa_guard_acquire (&a.guard) != 0)
+          {
+            // #pragma clang diagnostic ignored
+            // "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - local static object, %s: acquire %d, value %d, "
+                    "interrupted %d, done %d\n",
+                    name, must_abort ? "aborted" : "initialised", must_init,
+                    value, interrupted, is_done);
+            ret = 1;
+          }
+      }
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored
+        // "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - local static objects in two threads ok\n", name);
+      }
+    return ret;
+  }
+
+#endif
+
+  // --------------------------------------------------------------------------
+
   struct sw_kill_args
   {
     event_flags* evf;
@@ -1636,6 +1727,9 @@ namespace
       sw_test_join,
 #if defined(TEST_HAS_THREAD_EXCEPTIONS)
       sw_test_throw,
+#endif
+#if defined(OS_IS_CROSS_BUILD)
+      sw_test_guard,
 #endif
     };
     // Run all of them, to report all the failures.
