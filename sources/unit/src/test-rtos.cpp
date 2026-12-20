@@ -1144,6 +1144,199 @@ namespace
 
 // ----------------------------------------------------------------------------
 
+namespace
+{
+  // Switch tests: a thread which must run is not delayed. The tests
+  // which would hang, or last too long, with a wrong implementation are
+  // ended by a timer, and then fail.
+
+  constexpr clock::duration_t sw_rescue_ticks = 50;
+  constexpr flags::mask_t sw_flag = 0x1;
+
+#pragma GCC diagnostic push
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif
+  struct sw_raise_args
+  {
+    event_flags* evf;
+    std::array<thread* volatile, 2> waiter;
+    std::array<result_t volatile, 2> res;
+    uint32_t volatile entered;
+    uint32_t volatile done;
+    bool volatile rescued;
+  };
+#pragma GCC diagnostic pop
+
+  // The two waiters compete for the same flag; only one can have it.
+  void*
+  sw_raise_func (void* args)
+  {
+    sw_raise_args& a = *static_cast<sw_raise_args*> (args);
+    uint32_t i = a.entered;
+    a.entered = i + 1;
+    a.waiter[i] = &this_thread::thread ();
+    a.res[i] = a.evf->wait (sw_flag, nullptr,
+                            flags::mode::all | flags::mode::clear);
+    a.done = a.done + 1;
+    return nullptr;
+  }
+
+  void
+  sw_raise_rescue (void* args)
+  {
+    sw_raise_args& a = *static_cast<sw_raise_args*> (args);
+    a.rescued = true;
+    a.waiter[0]->interrupt ();
+    a.waiter[1]->interrupt ();
+  }
+
+  // raise() must wake up each waiter once. The second waiter does not find
+  // the flag, cleared by the first one, and waits again in the same list;
+  // if it is woken up again by the same raise(), and it has a higher
+  // priority than the caller, raise() never returns.
+  int
+  sw_test_raise (const char* name)
+  {
+    event_flags evf{ "sw-evf" };
+    sw_raise_args a{};
+    a.evf = &evf;
+
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    // Both run at once, and block.
+    thread th1{ "th-sw1", sw_raise_func, &a, attr };
+    thread th2{ "th-sw2", sw_raise_func, &a, attr };
+
+    timer tm{ "sw-tm", sw_raise_rescue, &a };
+    tm.start (sw_rescue_ticks);
+    evf.raise (sw_flag);
+    uint32_t first = a.done;
+    evf.raise (sw_flag);
+    uint32_t second = a.done;
+    tm.stop ();
+
+    if (second < 2)
+      {
+        // Let the waiters end.
+        th1.interrupt ();
+        th2.interrupt ();
+      }
+    th1.join ();
+    th2.join ();
+
+    if (a.rescued || first != 1 || second != 2 || a.res[0] != result::ok
+        || a.res[1] != result::ok)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - event_flags raise() with two waiters: %s, %u then %u "
+                "waiters done, results %d %d\n",
+                name, a.rescued ? "did not return" : "returned",
+                static_cast<unsigned int> (first),
+                static_cast<unsigned int> (second),
+                static_cast<int> (a.res[0]), static_cast<int> (a.res[1]));
+        return 1;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - event_flags raise() with two waiters ok\n", name);
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
+
+  struct sw_kill_args
+  {
+    event_flags* evf;
+    thread* victim;
+    std::size_t res;
+  };
+
+  void*
+  sw_kill_raise_func (void* args)
+  {
+    static_cast<sw_kill_args*> (args)->evf->raise (sw_flag);
+    return nullptr;
+  }
+
+  void*
+  sw_kill_wait_func (void* args)
+  {
+    sw_kill_args& a = *static_cast<sw_kill_args*> (args);
+    a.res = a.evf->timed_wait (sw_flag, sw_rescue_ticks, nullptr,
+                               flags::mode::all);
+    if (a.victim != nullptr)
+      {
+        a.victim->kill ();
+      }
+    return nullptr;
+  }
+
+  // The first thread woken up kills the one which wakes them up; the others
+  // must also wake up, and not use the stack of the killed thread.
+  int
+  sw_test_raise_killed (const char* name)
+  {
+    event_flags evf{ "sw-evf" };
+    thread::attributes attr;
+
+    // It does not start yet, the current thread has a higher priority.
+    attr.th_priority = thread::priority::below_normal;
+    sw_kill_args a0{ &evf, nullptr, 0 };
+    thread th0{ "th-sw0", sw_kill_raise_func, &a0, attr };
+
+    attr.th_priority = thread::priority::above_normal;
+    sw_kill_args a1{ &evf, &th0, 0 };
+    sw_kill_args a2{ &evf, nullptr, 0 };
+    thread th1{ "th-sw1", sw_kill_wait_func, &a1, attr };
+    thread th2{ "th-sw2", sw_kill_wait_func, &a2, attr };
+
+    th1.join ();
+    th2.join ();
+    th0.join ();
+
+    if (a1.res != result::ok || a2.res != result::ok)
+      {
+        // #pragma clang diagnostic ignored
+        // "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - event_flags raise() by a killed thread: results %u %u\n",
+                name, static_cast<unsigned int> (a1.res),
+                static_cast<unsigned int> (a2.res));
+        return 1;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - event_flags raise() by a killed thread ok\n", name);
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
+
+  int
+  test_switches (const char* name)
+  {
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("\n%s - Context switches\n", name);
+
+    int (*const tests[]) (const char*) = {
+      sw_test_raise,
+      sw_test_raise_killed,
+    };
+    // Run all of them, to report all the failures.
+    int ret = 0;
+    for (auto test : tests)
+      {
+        if (test (name) != 0)
+          {
+            ret = 1;
+          }
+      }
+    return ret;
+  }
+} // namespace
+
+// ----------------------------------------------------------------------------
+
 int
 test_unit_rtos (void)
 {
@@ -2136,6 +2329,13 @@ test_unit_rtos (void)
   // ==========================================================================
 
   if (test_pending_interrupt (test_name) != 0)
+    {
+      return 1;
+    }
+
+  // ==========================================================================
+
+  if (test_switches (test_name) != 0)
     {
       return 1;
     }
