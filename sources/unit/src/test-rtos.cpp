@@ -1648,6 +1648,99 @@ namespace
 
   // --------------------------------------------------------------------------
 
+  // Newlib, configured to allow the application to supply the locks.
+#if defined(OS_IS_CROSS_BUILD) && defined(_RETARGETABLE_LOCKING)
+
+#define TEST_HAS_LIBC_LOCKS
+
+  struct sw_file_state
+  {
+    uint32_t volatile active;
+    uint32_t volatile overlaps;
+    uint32_t volatile writes;
+  };
+
+  // A slow device.
+  ssize_t
+  sw_file_write (void* cookie, const char* buf __attribute__ ((unused)),
+                 std::size_t nbyte)
+  {
+    sw_file_state& state = *static_cast<sw_file_state*> (cookie);
+    if (state.active != 0)
+      {
+        state.overlaps = state.overlaps + 1;
+      }
+    state.active = state.active + 1;
+    sysclock.sleep_for (2);
+    state.active = state.active - 1;
+    state.writes = state.writes + 1;
+    return static_cast<ssize_t> (nbyte);
+  }
+
+  void*
+  sw_file_func (void* args)
+  {
+    FILE* file = static_cast<FILE*> (args);
+    for (int i = 0; i < 3; ++i)
+      {
+        fputs ("abc", file);
+      }
+    return nullptr;
+  }
+
+  // Two threads write to the same stream; the library must lock it.
+  int
+  sw_test_file (const char* name)
+  {
+    sw_file_state state{ 0, 0, 0 };
+    cookie_io_functions_t functions{ nullptr, sw_file_write, nullptr,
+                                     nullptr };
+    FILE* file = fopencookie (&state, "w", functions);
+    if (file == nullptr)
+      {
+        // #pragma clang diagnostic ignored
+        // "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - fopencookie() failed\n", name);
+        return 1;
+      }
+    setvbuf (file, nullptr, _IONBF, 0);
+
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    thread th{ "th-sw", sw_file_func, file, attr };
+    // The pending interruption must neither prevent the wait, nor be lost.
+    this_thread::thread ().interrupt ();
+    sw_file_func (file);
+    bool interrupted = this_thread::thread ().interrupt (false);
+    th.join ();
+
+    // Without the scheduler, the streams must not be locked.
+    scheduler::state_t locked = scheduler::lock ();
+    int res = fputc ('\n', stdout);
+    scheduler::locked (locked);
+
+    fclose (file);
+
+    if (state.overlaps != 0 || state.writes != 6 || !interrupted
+        || res != '\n')
+      {
+        // #pragma clang diagnostic ignored
+        // "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - stream used by two threads: %u writes, %u overlapped, "
+                "interrupted %d\n",
+                name, static_cast<unsigned int> (state.writes),
+                static_cast<unsigned int> (state.overlaps), interrupted);
+        return 1;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - stream used by two threads ok\n", name);
+    return 0;
+  }
+
+#endif
+
+  // --------------------------------------------------------------------------
+
   struct sw_kill_args
   {
     event_flags* evf;
@@ -1730,6 +1823,9 @@ namespace
 #endif
 #if defined(OS_IS_CROSS_BUILD)
       sw_test_guard,
+#endif
+#if defined(TEST_HAS_LIBC_LOCKS)
+      sw_test_file,
 #endif
     };
     // Run all of them, to report all the failures.
