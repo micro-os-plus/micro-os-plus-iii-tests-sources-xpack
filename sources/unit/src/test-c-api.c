@@ -181,6 +181,10 @@ test_thread_functions (void)
 
   // The flags of another thread, while it waits for a different flag.
   os_thread_flags_raise (&worker, 0x5, NULL);
+  // The worker, which has the same priority, is resumed to check its
+  // flags; let it wait again now, otherwise it does it at the next tick,
+  // which may change its statistics below.
+  os_this_thread_yield ();
   CHECK (os_thread_flags_get (&worker, 0x4, 0) == 0x4);
   CHECK (os_thread_flags_get (&worker, 0x4, os_flags_mode_clear) == 0x4);
   CHECK (os_thread_flags_get (&worker, 0, 0) == 0x1);

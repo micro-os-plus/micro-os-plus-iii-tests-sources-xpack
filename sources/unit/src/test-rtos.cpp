@@ -3742,6 +3742,350 @@ namespace
 } // namespace
 
 // ----------------------------------------------------------------------------
+// The order of the threads with the same priority, as required by POSIX for
+// SCHED_FIFO and SCHED_RR: a thread which becomes ready goes after the others
+// of its priority, a preempted thread goes before them, and only yield() and
+// the end of the time slice move the running thread after them.
+
+namespace
+{
+#pragma GCC diagnostic push
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif
+
+  struct so_args
+  {
+    // The identifiers of the threads, one hexadecimal digit each, in the
+    // order in which they ran.
+    unsigned int volatile* order;
+    // Wait for it first, if not null.
+    semaphore* sem;
+    unsigned int id;
+  };
+
+  struct so_busy_args
+  {
+    bool volatile* must_stop;
+    unsigned int volatile count;
+  };
+
+#pragma GCC diagnostic pop
+
+  void
+  so_append (unsigned int volatile* order, unsigned int id)
+  {
+    *order = (*order << 4) | id;
+  }
+
+  void*
+  so_func (void* args)
+  {
+    so_args& a = *static_cast<so_args*> (args);
+    if (a.sem != nullptr)
+      {
+        a.sem->wait ();
+      }
+    so_append (a.order, a.id);
+    return nullptr;
+  }
+
+  void*
+  so_busy_func (void* args)
+  {
+    so_busy_args& a = *static_cast<so_busy_args*> (args);
+    while (!*a.must_stop)
+      {
+        a.count = a.count + 1;
+      }
+    return nullptr;
+  }
+
+  bool
+  so_check (const char* name, const char* what, unsigned int order,
+            unsigned int expected)
+  {
+    if (order == expected)
+      {
+        return true;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - %s: the threads ran in the order %x, expected %x\n", name,
+            what, order, expected);
+    return false;
+  }
+
+  // The running thread (1) wakes up a thread of its priority (2), and
+  // continues until it yields.
+  bool
+  so_test_post (const char* name, thread::priority_t prio)
+  {
+    unsigned int volatile order = 0;
+    semaphore sem{ "so-sem" };
+    so_args args{ &order, &sem, 2 };
+
+    thread::attributes attr;
+    attr.th_priority = prio;
+    thread th{ "th-so-post", so_func, &args, attr };
+    // Let it wait.
+    this_thread::yield ();
+
+    sem.post ();
+    so_append (&order, 1);
+    this_thread::yield ();
+    th.join ();
+
+    return so_check (name, "post() to a thread of the same priority", order,
+                     0x12);
+  }
+
+  // The running thread (1) is preempted by a thread with a higher priority
+  // (3), and continues before another thread of its priority (2), which was
+  // already ready.
+  bool
+  so_test_preempted (const char* name, thread::priority_t prio)
+  {
+    unsigned int volatile order = 0;
+    semaphore sem_peer{ "so-sem-peer" };
+    semaphore sem_high{ "so-sem-high" };
+    so_args peer_args{ &order, &sem_peer, 2 };
+    so_args high_args{ &order, &sem_high, 3 };
+
+    thread::attributes attr;
+    attr.th_priority = prio;
+    thread peer{ "th-so-peer", so_func, &peer_args, attr };
+    attr.th_priority = static_cast<thread::priority_t> (prio + 1);
+    thread high{ "th-so-high", so_func, &high_args, attr };
+    // Let both wait.
+    this_thread::yield ();
+
+    {
+      // ----- Enter critical section -----------------------------------------
+      scheduler::critical_section scs;
+
+      // The peer becomes ready first, then the thread with the higher
+      // priority, which runs when the scheduler is unlocked.
+      sem_peer.post ();
+      sem_high.post ();
+      // ----- Exit critical section ------------------------------------------
+    }
+    so_append (&order, 1);
+    this_thread::yield ();
+    peer.join ();
+    high.join ();
+
+    return so_check (name, "preempted thread", order, 0x312);
+  }
+
+  // The creator (1) continues before the new thread of its priority (2).
+  bool
+  so_test_create (const char* name, thread::priority_t prio)
+  {
+    unsigned int volatile order = 0;
+    so_args args{ &order, nullptr, 2 };
+
+    thread::attributes attr;
+    attr.th_priority = prio;
+    thread th{ "th-so-new", so_func, &args, attr };
+    so_append (&order, 1);
+    this_thread::yield ();
+    th.join ();
+
+    return so_check (name, "new thread of the same priority", order, 0x12);
+  }
+
+  // A ready thread whose priority is lowered (4) goes before the others of
+  // its new priority (2, 3); one whose priority is raised (5) goes after
+  // them.
+  bool
+  so_test_priority (const char* name, thread::priority_t prio)
+  {
+    unsigned int volatile order = 0;
+    so_args args2{ &order, nullptr, 2 };
+    so_args args3{ &order, nullptr, 3 };
+    so_args args4{ &order, nullptr, 4 };
+    so_args args5{ &order, nullptr, 5 };
+
+    // The stacks are static, since the default allocator of the stacks may
+    // be too small for four of them; the thread objects are allocated
+    // dynamically, since the main thread has a small stack on the cross
+    // builds.
+    using stack_array
+        = std::array<thread::stack::allocation_element_t,
+                     port::stack::default_size_bytes
+                         / sizeof (thread::stack::allocation_element_t)>;
+    static std::array<stack_array, 4> stacks;
+
+    // All below the running thread, so none runs yet.
+    thread::priority_t low = static_cast<thread::priority_t> (prio - 2);
+    thread::attributes attr;
+    attr.th_stack_size_bytes = sizeof (stack_array);
+    attr.th_priority = low;
+    attr.th_stack_address = stacks[0].data ();
+    thread* th2 = new thread{ "th-so-2", so_func, &args2, attr };
+    attr.th_stack_address = stacks[1].data ();
+    thread* th3 = new thread{ "th-so-3", so_func, &args3, attr };
+    attr.th_priority = static_cast<thread::priority_t> (low + 1);
+    attr.th_stack_address = stacks[2].data ();
+    thread* th4 = new thread{ "th-so-4", so_func, &args4, attr };
+    attr.th_priority = static_cast<thread::priority_t> (low - 1);
+    attr.th_stack_address = stacks[3].data ();
+    thread* th5 = new thread{ "th-so-5", so_func, &args5, attr };
+
+    th4->priority (low);
+    th5->priority (low);
+    th2->join ();
+    th3->join ();
+    th4->join ();
+    th5->join ();
+    delete th2;
+    delete th3;
+    delete th4;
+    delete th5;
+
+    return so_check (name, "priority() of ready threads", order, 0x4235);
+  }
+
+  // The running thread (1) lowers its priority to that of a ready thread
+  // (2), and continues until it yields.
+  bool
+  so_test_priority_running (const char* name, thread::priority_t prio)
+  {
+    unsigned int volatile order = 0;
+    so_args args{ &order, nullptr, 2 };
+
+    thread::priority_t low = static_cast<thread::priority_t> (prio - 2);
+    thread::attributes attr;
+    attr.th_priority = low;
+    thread th{ "th-so-low", so_func, &args, attr };
+
+    thread& crt = this_thread::thread ();
+    crt.priority (low);
+    so_append (&order, 1);
+    this_thread::yield ();
+    crt.priority (prio);
+    th.join ();
+
+    return so_check (name, "priority() of the running thread", order, 0x12);
+  }
+
+  // Two threads of the same priority, which never wait, share the
+  // processor at the ticks; the running thread, which sleeps, runs again.
+  bool
+  so_test_round_robin (const char* name, thread::priority_t prio)
+  {
+    bool volatile must_stop = false;
+    so_busy_args args1{ &must_stop, 0 };
+    so_busy_args args2{ &must_stop, 0 };
+
+    bool was_preemptive = scheduler::preemptive (true);
+
+    thread::attributes attr;
+    attr.th_priority = prio;
+    thread th1{ "th-so-busy-1", so_busy_func, &args1, attr };
+    thread th2{ "th-so-busy-2", so_busy_func, &args2, attr };
+    sysclock.sleep_for (10);
+    must_stop = true;
+    th1.join ();
+    th2.join ();
+
+    scheduler::preemptive (was_preemptive);
+
+    if (args1.count == 0 || args2.count == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - round-robin: the busy threads counted to %u and %u\n",
+                name, args1.count, args2.count);
+        return false;
+      }
+    return true;
+  }
+
+  void*
+  so_slice_func (void* args)
+  {
+    // Run across one tick, without waiting.
+    clock::timestamp_t begin = sysclock.now ();
+    while (sysclock.now () == begin)
+      {
+        ;
+      }
+    *static_cast<bool volatile*> (args) = true;
+    return nullptr;
+  }
+
+  // A thread (2) which starts during a tick period is not moved after the
+  // running thread (1) at the next tick, but runs until the end of the
+  // following period; otherwise a thread which just started could be moved
+  // at once.
+  bool
+  so_test_time_slice (const char* name, thread::priority_t prio)
+  {
+    bool volatile is_done = false;
+
+    bool was_preemptive = scheduler::preemptive (true);
+
+    // This thread does not run at the next tick, so it does not own the
+    // time slice.
+    sysclock.sleep_for (1);
+
+    thread::attributes attr;
+    attr.th_priority = prio;
+    thread th{ "th-so-slice", so_slice_func, const_cast<bool*> (&is_done),
+               attr };
+    this_thread::yield ();
+    bool was_done = is_done;
+    th.join ();
+
+    scheduler::preemptive (was_preemptive);
+
+    if (!was_done)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - time slice: a thread which just started was moved at "
+                "the next tick\n",
+                name);
+        return false;
+      }
+    return true;
+  }
+
+  int
+  test_sched_order (const char* name)
+  {
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("\n%s - Order of the threads with the same priority\n", name);
+
+    thread::priority_t prio = this_thread::thread ().priority ();
+
+    // Without time slices, a tick cannot move the running thread between
+    // two steps; the order is otherwise the same.
+    bool was_preemptive = scheduler::preemptive (false);
+
+    bool ok = so_test_post (name, prio);
+    ok = so_test_preempted (name, prio) && ok;
+    ok = so_test_create (name, prio) && ok;
+    ok = so_test_priority (name, prio) && ok;
+    ok = so_test_priority_running (name, prio) && ok;
+
+    scheduler::preemptive (was_preemptive);
+
+    ok = so_test_round_robin (name, prio) && ok;
+    ok = so_test_time_slice (name, prio) && ok;
+
+    if (!ok)
+      {
+        return 1;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - order of the threads with the same priority ok\n", name);
+    return 0;
+  }
+} // namespace
+
+// ----------------------------------------------------------------------------
 
 int
 test_unit_rtos (void)
@@ -4807,6 +5151,13 @@ test_unit_rtos (void)
   // ==========================================================================
 
   if (test_mutex_ceiling (test_name) != 0)
+    {
+      return 1;
+    }
+
+  // ==========================================================================
+
+  if (test_sched_order (test_name) != 0)
     {
       return 1;
     }
