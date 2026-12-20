@@ -2171,6 +2171,41 @@ namespace
     return nullptr;
   }
 
+  // Make the object available, which resumes a single thread.
+  void
+  sw_next_resume (sw_next_objects& o, uint8_t kind, std::uintptr_t*& block)
+  {
+    std::uintptr_t msg = 1;
+    switch (kind)
+      {
+      case sw_next_mutex_lock:
+        o.mx.unlock ();
+        break;
+
+      case sw_next_semaphore_wait:
+        o.sem.post ();
+        break;
+
+      case sw_next_queue_receive:
+        o.receive_queue.try_send (&msg);
+        break;
+
+      case sw_next_queue_send:
+        o.send_queue.try_receive (&msg);
+        break;
+
+      case sw_next_pool_alloc:
+        o.pool.free (block);
+        block = nullptr;
+        break;
+
+      // The condition variables.
+      default:
+        o.cv.signal ();
+        break;
+      }
+  }
+
   // unlock(), post(), and the other functions that resume a single thread;
   // if that thread is killed before it uses the object, the next one must be
   // resumed, otherwise it waits for an object which is available.
@@ -2231,34 +2266,7 @@ namespace
             scheduler::critical_section scs;
 
             // Make the first thread ready; it cannot run yet.
-            switch (c.kind)
-              {
-              case sw_next_mutex_lock:
-                o.mx.unlock ();
-                break;
-
-              case sw_next_semaphore_wait:
-                o.sem.post ();
-                break;
-
-              case sw_next_queue_receive:
-                o.receive_queue.try_send (&msg);
-                break;
-
-              case sw_next_queue_send:
-                o.send_queue.try_receive (&msg);
-                break;
-
-              case sw_next_pool_alloc:
-                o.pool.free (block);
-                block = nullptr;
-                break;
-
-              // The condition variables.
-              default:
-                o.cv.signal ();
-                break;
-              }
+            sw_next_resume (o, c.kind, block);
             first.kill ();
             // ----- Exit critical section ----------------------------------
           }
@@ -2560,6 +2568,460 @@ namespace
         printf ("%s - robust mutexes ok\n", name);
       }
     return ok ? 0 : 1;
+  }
+
+  // --------------------------------------------------------------------------
+
+  // The waiting lists are ordered by priority; when the priority of a waiting
+  // thread is changed, it must be moved.
+  int
+  pi_test_order (const char* name)
+  {
+    const sw_next_case cases[] = {
+      { sw_next_mutex_lock, "mutex" },
+      { sw_next_semaphore_wait, "semaphore" },
+      { sw_next_queue_receive, "message queue (receive)" },
+      { sw_next_queue_send, "message queue (send)" },
+      { sw_next_pool_alloc, "memory pool" },
+      { sw_next_condvar_wait, "condition variable" },
+    };
+
+    int ret = 0;
+    for (auto&& c : cases)
+      {
+        sw_next_objects o;
+        std::uintptr_t msg = 1;
+
+        // Make the object not available.
+        o.mx.lock ();
+        o.send_queue.try_send (&msg);
+        std::uintptr_t* block = o.pool.try_alloc ();
+
+        sw_next_args args1{ &o, c.kind, ENOTRECOVERABLE };
+        sw_next_args args2{ &o, c.kind, ENOTRECOVERABLE };
+
+        if (c.kind == sw_next_condvar_wait)
+          {
+            o.mx.unlock ();
+          }
+
+        // Both start to wait while this thread sleeps, in this order.
+        thread::attributes attr;
+        attr.th_priority = thread::priority::low;
+        thread first{ "th-pi-o1", sw_next_func, &args1, attr };
+        thread second{ "th-pi-o2", sw_next_func, &args2, attr };
+        sysclock.sleep_for (3);
+
+        second.priority (thread::priority::below_normal);
+
+        thread::state_t state1;
+        thread::state_t state2;
+        {
+          // ----- Enter critical section -----------------------------------
+          scheduler::critical_section scs;
+
+          // Make one thread ready; it cannot run yet.
+          sw_next_resume (o, c.kind, block);
+          state1 = first.state ();
+          state2 = second.state ();
+          // ----- Exit critical section ------------------------------------
+        }
+
+        // Release the other one too; the mutex and the block are released by
+        // the first one which gets them.
+        sysclock.sleep_for (2);
+        if (c.kind != sw_next_mutex_lock && c.kind != sw_next_pool_alloc)
+          {
+            sw_next_resume (o, c.kind, block);
+          }
+        first.join ();
+        second.join ();
+
+        if (block != nullptr)
+          {
+            o.pool.free (block);
+          }
+        if (c.kind != sw_next_mutex_lock && c.kind != sw_next_condvar_wait)
+          {
+            o.mx.unlock ();
+          }
+
+        if (state1 != thread::state::suspended
+            || state2 != thread::state::ready || args1.res != result::ok
+            || args2.res != result::ok)
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - %s: the thread whose priority was raised is not the "
+                    "first one resumed (states %u, %u, returned %d, %d)\n",
+                    name, c.what, static_cast<unsigned int> (state1),
+                    static_cast<unsigned int> (state2),
+                    static_cast<int> (args1.res),
+                    static_cast<int> (args2.res));
+            ret = 1;
+          }
+      }
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - order of the waiting threads ok\n", name);
+      }
+    return ret;
+  }
+
+  // --------------------------------------------------------------------------
+
+#pragma GCC diagnostic push
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif
+
+  // Long enough for any scenario; used to end it when the test fails.
+  constexpr clock::duration_t pi_rescue_ticks = 200;
+
+  // A thread which owns a mutex, and waits for another one.
+  struct pi_link_args
+  {
+    // Locked first; may be nullptr.
+    mutex* owned;
+    mutex* wanted;
+    // Between the two locks.
+    clock::duration_t delay;
+    clock::duration_t timeout;
+    result_t volatile res;
+  };
+#pragma GCC diagnostic pop
+
+  void*
+  pi_link_func (void* args)
+  {
+    pi_link_args& a = *static_cast<pi_link_args*> (args);
+    if (a.owned != nullptr)
+      {
+        a.owned->lock ();
+      }
+    if (a.delay != 0)
+      {
+        sysclock.sleep_for (a.delay);
+      }
+    a.res = a.wanted->timed_lock (a.timeout);
+    if (a.res == result::ok)
+      {
+        a.wanted->unlock ();
+      }
+    if (a.owned != nullptr)
+      {
+        a.owned->unlock ();
+      }
+    return nullptr;
+  }
+
+  void*
+  pi_try_lock_func (void* args)
+  {
+    pi_link_args& a = *static_cast<pi_link_args*> (args);
+    a.res = a.wanted->try_lock ();
+    return nullptr;
+  }
+
+  int
+  pi_check (const char* name, const char* what, thread& th,
+            thread::priority_t expected)
+  {
+    thread::priority_t prio = th.priority ();
+    if (prio == expected)
+      {
+        return 0;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - %s: the priority of %s is %u, expected %u\n", name, what,
+            th.name (), static_cast<unsigned int> (prio),
+            static_cast<unsigned int> (expected));
+    return 1;
+  }
+
+  int
+  pi_check_result (const char* name, const char* what, result_t res,
+                   result_t expected)
+  {
+    if (res == expected)
+      {
+        return 0;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - %s: returned %d, expected %d\n", name, what,
+            static_cast<int> (res), static_cast<int> (expected));
+    return 1;
+  }
+
+  // This thread owns m1; the others wait for m1, m2, and m3, and the priority
+  // of the last one must reach this thread.
+  int
+  pi_test_chain (const char* name)
+  {
+    thread& crt = this_thread::thread ();
+    thread::priority_t prio = crt.priority ();
+    mutex m1{ "pi-m1" };
+    mutex m2{ "pi-m2" };
+    mutex m3{ "pi-m3" };
+    pi_link_args a1{ &m2, &m1, 0, pi_rescue_ticks, ENOTRECOVERABLE };
+    pi_link_args a2{ &m3, &m2, 0, pi_rescue_ticks, ENOTRECOVERABLE };
+    pi_link_args a3{ nullptr, &m3, 0, pi_rescue_ticks, ENOTRECOVERABLE };
+    int ret = 0;
+
+    m1.lock ();
+
+    // Each has a higher priority than this thread, and starts at once.
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    thread th1{ "th-pi-c1", pi_link_func, &a1, attr };
+    attr.th_priority = thread::priority::high;
+    thread th2{ "th-pi-c2", pi_link_func, &a2, attr };
+    ret |= pi_check (name, "two mutexes", crt, thread::priority::high);
+    attr.th_priority = thread::priority::realtime;
+    thread th3{ "th-pi-c3", pi_link_func, &a3, attr };
+    ret |= pi_check (name, "three mutexes", th2, thread::priority::realtime);
+    ret |= pi_check (name, "three mutexes", th1, thread::priority::realtime);
+    ret |= pi_check (name, "three mutexes", crt, thread::priority::realtime);
+
+    m1.unlock ();
+    ret |= pi_check (name, "three mutexes, after unlock()", crt, prio);
+    th3.join ();
+    th2.join ();
+    th1.join ();
+    ret |= pi_check_result (name, "three mutexes", a1.res, result::ok);
+    ret |= pi_check_result (name, "three mutexes", a2.res, result::ok);
+    ret |= pi_check_result (name, "three mutexes", a3.res, result::ok);
+    return ret;
+  }
+
+  // The thread in the middle of the chain no longer waits; this thread must
+  // no longer inherit the priority of the last one.
+  int
+  pi_test_chain_broken (const char* name)
+  {
+    const char* const what[]
+        = { "timeout in a chain", "interrupt() in a chain",
+            "kill() in a chain", "kill() at the end of a chain" };
+    const result_t expected[]
+        = { ETIMEDOUT, EINTR, ENOTRECOVERABLE, result::ok };
+    constexpr clock::duration_t short_ticks = 5;
+
+    int ret = 0;
+    for (unsigned int i = 0; i < 4; ++i)
+      {
+        thread& crt = this_thread::thread ();
+        thread::priority_t prio = crt.priority ();
+        mutex m1{ "pi-m1" };
+        mutex m2{ "pi-m2" };
+        pi_link_args a1{ &m2, &m1, 0, (i == 0) ? short_ticks : pi_rescue_ticks,
+                         ENOTRECOVERABLE };
+        pi_link_args a2{ nullptr, &m2, 0, pi_rescue_ticks, ENOTRECOVERABLE };
+
+        m1.lock ();
+        thread::attributes attr;
+        attr.th_priority = thread::priority::above_normal;
+        thread th1{ "th-pi-b1", pi_link_func, &a1, attr };
+        attr.th_priority = thread::priority::high;
+        thread th2{ "th-pi-b2", pi_link_func, &a2, attr };
+        ret |= pi_check (name, what[i], crt, thread::priority::high);
+
+        thread::priority_t after = prio;
+        switch (i)
+          {
+          case 0:
+            sysclock.sleep_for (2 * short_ticks);
+            break;
+
+          case 1:
+            th1.interrupt ();
+            sysclock.sleep_for (1);
+            break;
+
+          case 2:
+            th1.kill ();
+            break;
+
+          // The thread in the middle still waits.
+          default:
+            th2.kill ();
+            after = thread::priority::above_normal;
+            ret |= pi_check (name, what[i], th1, after);
+            break;
+          }
+        ret |= pi_check (name, what[i], crt, after);
+
+        m1.unlock ();
+        th1.join ();
+        th2.join ();
+        ret |= pi_check (name, what[i], crt, prio);
+        ret |= pi_check_result (name, what[i], a1.res, expected[i]);
+        ret |= pi_check_result (name, what[i], a2.res,
+                                (i == 3) ? result_t{ ENOTRECOVERABLE }
+                                         : result_t{ result::ok });
+      }
+    return ret;
+  }
+
+  // Two threads wait for each other; the priority of a third one must go
+  // around the circle only once.
+  int
+  pi_test_deadlock (const char* name)
+  {
+    mutex m1{ "pi-m1" };
+    mutex m2{ "pi-m2" };
+    pi_link_args a1{ &m1, &m2, 2, 20, ENOTRECOVERABLE };
+    pi_link_args a2{ &m2, &m1, 2, pi_rescue_ticks, ENOTRECOVERABLE };
+    pi_link_args a3{ nullptr, &m1, 0, pi_rescue_ticks, ENOTRECOVERABLE };
+    int ret = 0;
+
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    thread th1{ "th-pi-d1", pi_link_func, &a1, attr };
+    thread th2{ "th-pi-d2", pi_link_func, &a2, attr };
+    sysclock.sleep_for (5);
+    attr.th_priority = thread::priority::high;
+    thread th3{ "th-pi-d3", pi_link_func, &a3, attr };
+    ret |= pi_check (name, "deadlock", th1, thread::priority::high);
+    ret |= pi_check (name, "deadlock", th2, thread::priority::high);
+
+    // The timeout of the first thread ends the deadlock.
+    th1.join ();
+    th2.join ();
+    th3.join ();
+    ret |= pi_check_result (name, "deadlock", a1.res, ETIMEDOUT);
+    ret |= pi_check_result (name, "deadlock", a2.res, result::ok);
+    ret |= pi_check_result (name, "deadlock", a3.res, result::ok);
+    return ret;
+  }
+
+  // The owner inherits the new priority of a waiting thread, also when it
+  // is lowered.
+  int
+  pi_test_priority (const char* name)
+  {
+    thread& crt = this_thread::thread ();
+    thread::priority_t prio = crt.priority ();
+    mutex m1{ "pi-m1" };
+    mutex m2{ "pi-m2" };
+    pi_link_args a1{ &m2, &m1, 0, pi_rescue_ticks, ENOTRECOVERABLE };
+    pi_link_args a2{ nullptr, &m2, 0, pi_rescue_ticks, ENOTRECOVERABLE };
+    int ret = 0;
+
+    m1.lock ();
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    thread th1{ "th-pi-p1", pi_link_func, &a1, attr };
+    attr.th_priority = thread::priority::high;
+    thread th2{ "th-pi-p2", pi_link_func, &a2, attr };
+
+    th2.priority (thread::priority::realtime);
+    ret |= pi_check (name, "priority() raised", crt,
+                     thread::priority::realtime);
+    th2.priority (thread::priority::low);
+    ret |= pi_check (name, "priority() lowered", crt,
+                     thread::priority::above_normal);
+    th1.priority (thread::priority::low);
+    ret |= pi_check (name, "priority() lowered below the owner", crt, prio);
+
+    m1.unlock ();
+    th1.join ();
+    th2.join ();
+    ret |= pi_check_result (name, "priority()", a1.res, result::ok);
+    ret |= pi_check_result (name, "priority()", a2.res, result::ok);
+    return ret;
+  }
+
+  // Only a thread which blocks gives its priority to the owner.
+  int
+  pi_test_try_lock (const char* name)
+  {
+    thread& crt = this_thread::thread ();
+    thread::priority_t prio = crt.priority ();
+    mutex m1{ "pi-m1" };
+    pi_link_args a1{ nullptr, &m1, 0, 0, ENOTRECOVERABLE };
+
+    m1.lock ();
+    thread::attributes attr;
+    attr.th_priority = thread::priority::high;
+    thread th1{ "th-pi-t1", pi_try_lock_func, &a1, attr };
+    int ret = pi_check (name, "try_lock()", crt, prio);
+    m1.unlock ();
+    th1.join ();
+    ret |= pi_check_result (name, "try_lock()", a1.res, EWOULDBLOCK);
+    return ret;
+  }
+
+  // A thread which locks a mutex, for which others already wait, inherits
+  // their priority.
+  int
+  pi_test_new_owner (const char* name)
+  {
+    thread& crt = this_thread::thread ();
+    thread::priority_t prio = crt.priority ();
+    mutex m1{ "pi-m1" };
+    pi_link_args a1{ nullptr, &m1, 0, pi_rescue_ticks, ENOTRECOVERABLE };
+    pi_link_args a2{ nullptr, &m1, 0, pi_rescue_ticks, ENOTRECOVERABLE };
+    int ret = 0;
+
+    m1.lock ();
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    thread th1{ "th-pi-n1", pi_link_func, &a1, attr };
+    attr.th_priority = thread::priority::high;
+    thread th2{ "th-pi-n2", pi_link_func, &a2, attr };
+    {
+      // ----- Enter critical section ---------------------------------------
+      scheduler::critical_section scs;
+
+      // Resume the second thread, and lock again before it runs; the first
+      // thread still waits.
+      m1.unlock ();
+      ret |= pi_check (name, "after unlock()", crt, prio);
+      ret |= pi_check_result (name, "locked while others wait", m1.try_lock (),
+                              result::ok);
+      ret |= pi_check (name, "locked while others wait", crt,
+                       thread::priority::above_normal);
+      // ----- Exit critical section ----------------------------------------
+    }
+    // The second thread ran, and waits again.
+    ret |= pi_check (name, "locked while others wait", crt,
+                     thread::priority::high);
+    m1.unlock ();
+    ret |= pi_check (name, "after the last unlock()", crt, prio);
+    th1.join ();
+    th2.join ();
+    ret |= pi_check_result (name, "new owner", a1.res, result::ok);
+    ret |= pi_check_result (name, "new owner", a2.res, result::ok);
+    return ret;
+  }
+
+  int
+  test_priority_inheritance (const char* name)
+  {
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("\n%s - Priority inheritance\n", name);
+
+    int (*const tests[]) (const char*)
+        = { pi_test_order,    pi_test_chain,    pi_test_chain_broken,
+            pi_test_deadlock, pi_test_priority, pi_test_try_lock,
+            pi_test_new_owner };
+    // Run all of them, to report all the failures.
+    int ret = 0;
+    for (auto test : tests)
+      {
+        if (test (name) != 0)
+          {
+            ret = 1;
+          }
+      }
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - priority inheritance ok\n", name);
+      }
+    return ret;
   }
 } // namespace
 
@@ -2985,9 +3447,8 @@ test_unit_rtos (void)
     mx_wait_args a{ &mx, 0, ENOTRECOVERABLE, false };
     th_attr.th_priority = thread::priority::high;
     thread tha{ "th-intr", mx_lock_func, &a, th_attr };
-    // Boosting the owner to the waiter priority yields to it before the
-    // waiter blocks; let the waiter finish blocking, since an interrupt
-    // before it waits would be lost (a separate, known limitation).
+    // The waiter starts at once, and blocks; this also gives time to a port
+    // which starts it later.
     sysclock.sleep_for (1);
     if (crt.priority () != thread::priority::high)
       {
@@ -3571,6 +4032,13 @@ test_unit_rtos (void)
   // ==========================================================================
 
   if (test_robust_mutexes (test_name) != 0)
+    {
+      return 1;
+    }
+
+  // ==========================================================================
+
+  if (test_priority_inheritance (test_name) != 0)
     {
       return 1;
     }
