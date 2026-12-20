@@ -77,18 +77,22 @@ test_yield (void)
   yield_count = 0;
   os_thread_construct (&worker, "yield", yield_func, NULL, NULL);
 
+  os_clock_timestamp_t begin = os_sysclock_now ();
+
   // Each yield must run the other thread, which has the same priority.
   for (int i = 0; i < 100; ++i)
     {
       os_this_thread_yield ();
     }
   unsigned int count = yield_count;
+  unsigned int ticks = (unsigned int)(os_sysclock_now () - begin);
 
   yield_stop = true;
   os_thread_join (&worker, NULL);
   os_thread_destruct (&worker);
 
-  CHECK (count >= 99);
+  // A tick may interrupt the other thread before it counts.
+  CHECK (count + ticks >= 99);
 
   printf ("%s - yield ok\n", test_name);
   return 0;
