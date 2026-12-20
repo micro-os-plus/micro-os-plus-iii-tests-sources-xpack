@@ -3062,6 +3062,164 @@ namespace
       }
     return ret;
   }
+
+  // --------------------------------------------------------------------------
+
+#pragma GCC diagnostic push
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif
+
+  struct rl_wait_args
+  {
+    mutex* mx;
+    condition_variable* cv;
+    // Zero for wait().
+    clock::duration_t timeout;
+    result_t volatile res;
+    bool volatile is_owner;
+    bool volatile is_interrupted;
+    bool volatile done;
+  };
+
+  // What happens while the thread waits.
+  enum class rl_event : uint8_t
+  {
+    interrupt_free,
+    interrupt_owned,
+    signal_interrupt,
+    timeout_interrupt,
+    above_ceiling
+  };
+
+  struct rl_case
+  {
+    const char* what;
+    rl_event event;
+    clock::duration_t timeout;
+    result_t expected;
+  };
+#pragma GCC diagnostic pop
+
+  void*
+  rl_wait_func (void* args)
+  {
+    rl_wait_args& a = *static_cast<rl_wait_args*> (args);
+    thread& crt = this_thread::thread ();
+    a.mx->lock ();
+    a.res = (a.timeout == 0) ? a.cv->wait (*a.mx)
+                             : a.cv->timed_wait (*a.mx, a.timeout);
+    a.is_owner = a.mx->owner () == &crt;
+    // Set by interrupt(), and not cleared by the wait.
+    a.is_interrupted = crt.interrupted ();
+    if (a.is_owner)
+      {
+        a.mx->unlock ();
+      }
+    a.done = true;
+    return nullptr;
+  }
+
+  // A wait on a condition variable returns with the mutex owned, regardless
+  // what happens while the thread waits for the mutex.
+  int
+  test_condvar_relock (const char* name)
+  {
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("\n%s - Mutexes locked again by the waits\n", name);
+
+    const rl_case cases[] = {
+      { "wait(), interrupt() when the mutex is free", rl_event::interrupt_free,
+        0, result::ok },
+      { "wait(), interrupt() when the mutex is owned",
+        rl_event::interrupt_owned, 0, result::ok },
+      { "wait(), interrupt() after signal()", rl_event::signal_interrupt, 0,
+        result::ok },
+      { "timed_wait(), interrupt() when the mutex is owned",
+        rl_event::interrupt_owned, 200, result::ok },
+      { "timed_wait(), interrupt() after signal()", rl_event::signal_interrupt,
+        200, result::ok },
+      { "timed_wait(), interrupt() after the timeout",
+        rl_event::timeout_interrupt, 5, ETIMEDOUT },
+      { "wait(), priority above the ceiling", rl_event::above_ceiling, 0,
+        result::ok },
+      { "timed_wait(), priority above the ceiling", rl_event::above_ceiling,
+        200, result::ok },
+    };
+
+    int ret = 0;
+    for (auto&& c : cases)
+      {
+        mutex::attributes mx_attr;
+        if (c.event == rl_event::above_ceiling)
+          {
+            mx_attr.mx_protocol = mutex::protocol::protect;
+            mx_attr.mx_priority_ceiling = thread::priority::high;
+          }
+        mutex mx{ "rl-mx", mx_attr };
+        condition_variable cv{ "rl-cv" };
+        rl_wait_args a{ &mx,   &cv,   c.timeout, ENOTRECOVERABLE,
+                        false, false, false };
+
+        // Above this thread, so it starts at once, and waits.
+        thread::attributes attr;
+        attr.th_priority = thread::priority::above_normal;
+        thread th{ "th-rl", rl_wait_func, &a, attr };
+
+        bool is_interrupt = c.event != rl_event::above_ceiling;
+        bool is_early = false;
+        if (c.event == rl_event::interrupt_free)
+          {
+            th.interrupt ();
+          }
+        else if (c.event == rl_event::above_ceiling)
+          {
+            th.priority (thread::priority::realtime);
+            cv.signal ();
+          }
+        else
+          {
+            mx.lock ();
+            if (c.event == rl_event::signal_interrupt)
+              {
+                cv.signal ();
+              }
+            else if (c.event == rl_event::timeout_interrupt)
+              {
+                sysclock.sleep_for (2 * c.timeout);
+              }
+            // Twice, since the thread must continue to wait each time.
+            th.interrupt ();
+            sysclock.sleep_for (2);
+            th.interrupt ();
+            sysclock.sleep_for (2);
+            is_early = a.done;
+            mx.unlock ();
+          }
+        th.join ();
+
+        if (is_early || a.res != c.expected || !a.is_owner
+            || a.is_interrupted != is_interrupt)
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf (
+                "%s - %s: returned %d, expected %d, %s%s, interrupted %d\n",
+                name, c.what, static_cast<int> (a.res),
+                static_cast<int> (c.expected),
+                a.is_owner ? "mutex owned" : "mutex not owned",
+                is_early ? ", too early" : "", a.is_interrupted ? 1 : 0);
+            ret = 1;
+          }
+      }
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - mutexes locked again by the waits ok\n", name);
+      }
+    return ret;
+  }
 } // namespace
 
 // ----------------------------------------------------------------------------
@@ -4078,6 +4236,13 @@ test_unit_rtos (void)
   // ==========================================================================
 
   if (test_priority_inheritance (test_name) != 0)
+    {
+      return 1;
+    }
+
+  // ==========================================================================
+
+  if (test_condvar_relock (test_name) != 0)
     {
       return 1;
     }
