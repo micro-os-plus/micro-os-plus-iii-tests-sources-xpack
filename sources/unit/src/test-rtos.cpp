@@ -1246,6 +1246,91 @@ namespace
 
   // --------------------------------------------------------------------------
 
+#pragma GCC diagnostic push
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif
+  struct sw_unlock_args
+  {
+    semaphore* sem;
+    uint32_t volatile count;
+  };
+#pragma GCC diagnostic pop
+
+  constexpr uint32_t sw_unlock_iterations = 5;
+
+  void*
+  sw_unlock_func (void* args)
+  {
+    sw_unlock_args& a = *static_cast<sw_unlock_args*> (args);
+    for (uint32_t i = 0; i < sw_unlock_iterations; ++i)
+      {
+        a.sem->wait ();
+        a.count = a.count + 1;
+      }
+    return nullptr;
+  }
+
+  // While it owns a mutex with a priority ceiling, the main thread runs at
+  // the ceiling. When unlock() lowers the priority back, a thread with a
+  // priority in between, which became ready meanwhile, must run before
+  // unlock() returns, not at the next tick. The tick can hide the delay,
+  // but not in several consecutive iterations.
+  int
+  sw_test_unlock (const char* name)
+  {
+    semaphore_binary sem{ "sw-sem", 0 };
+    sw_unlock_args a{};
+    a.sem = &sem;
+
+    mutex::attributes mx_attr;
+    mx_attr.mx_protocol = mutex::protocol::protect;
+    mx_attr.mx_priority_ceiling = thread::priority::high;
+    mutex mx{ "sw-mx", mx_attr };
+
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    thread th{ "th-sw", sw_unlock_func, &a, attr };
+
+    uint32_t early = 0;
+    uint32_t late = 0;
+    for (uint32_t i = 0; i < sw_unlock_iterations; ++i)
+      {
+        mx.lock ();
+        sem.post ();
+        if (a.count != i)
+          {
+            ++early;
+          }
+        mx.unlock ();
+        if (a.count != i + 1)
+          {
+            ++late;
+            // Let it run.
+            sysclock.sleep_for (2);
+          }
+      }
+    th.join ();
+
+    if (early != 0 || late != 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - mutex unlock() with a lowered priority: of %u, %u "
+                "switches too early, %u too late\n",
+                name, static_cast<unsigned int> (sw_unlock_iterations),
+                static_cast<unsigned int> (early),
+                static_cast<unsigned int> (late));
+        return 1;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - mutex unlock() with a lowered priority ok\n", name);
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
+
   struct sw_kill_args
   {
     event_flags* evf;
@@ -1321,6 +1406,7 @@ namespace
     int (*const tests[]) (const char*) = {
       sw_test_raise,
       sw_test_raise_killed,
+      sw_test_unlock,
     };
     // Run all of them, to report all the failures.
     int ret = 0;
