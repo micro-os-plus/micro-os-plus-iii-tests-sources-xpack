@@ -353,9 +353,10 @@ namespace
   // --------------------------------------------------------------------------
 
   // Waiters for the single wake-up tests: the releasing call wakes
-  // only one waiter; if it is interrupted before it runs, the wake-up must
-  // be passed on to the next one; if its deadline passes before it runs,
-  // it must still get the object.
+  // only one waiter; if its deadline passes before it runs, it must still
+  // get the object. If it is interrupted before it runs, a semaphore token
+  // or a memory pool block, which are given directly to it, must be kept;
+  // a message queue wake-up must be passed on to the next waiter.
 
   using lw_pool = memory_pool_inclusive<std::uintptr_t, 1>;
   using lw_queue = message_queue_inclusive<std::uintptr_t, 1>;
@@ -456,13 +457,19 @@ namespace
 
   // Waiter A (high) and waiter C (above_normal) block with `func`. With
   // the scheduler locked, `release` wakes A, the head of the waiting
-  // list, which cannot run. If A is interrupted, C must get the resource.
-  // If the timeout of A expires, A must still get it, and C only after
-  // another release.
+  // list, which cannot run. If the timeout of A expires, A must still get
+  // the resource, and C only after another release. If A is interrupted,
+  // with `is_handoff` (the resource was given to A) A must keep it, and C
+  // get it only after another release; otherwise A must return EINTR, and
+  // C must get the resource.
   int
   lw_run (const char* name, const char* what, void* (*func) (void*),
-          void (*release) (lw_args&), lw_args& a, lw_args& c, bool interrupt)
+          void (*release) (lw_args&), lw_args& a, lw_args& c, bool interrupt,
+          bool is_handoff)
   {
+    // A gets the resource, and C must wait for another release.
+    bool is_kept = !interrupt || is_handoff;
+
     thread::attributes attr;
     attr.th_priority = thread::priority::high;
     thread tha{ "th-lwa", func, &a, attr };
@@ -491,7 +498,7 @@ namespace
     sysclock.sleep_for (2);
 
     bool early = false;
-    if (!interrupt)
+    if (is_kept)
       {
         early = c.done;
         // Used only by the pool test.
@@ -509,7 +516,7 @@ namespace
     tha.join ();
     thc.join ();
 
-    result_t expected = interrupt ? result_t{ EINTR } : result_t{ result::ok };
+    result_t expected = is_kept ? result_t{ result::ok } : result_t{ EINTR };
     if (a.res != expected || early || lost || c.res != result::ok)
       {
         // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
@@ -521,7 +528,177 @@ namespace
 
     // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
     printf ("%s - %s %s ok\n", name, what,
-            interrupt ? "passes the wake-up on" : "gets the object late");
+            !interrupt
+                ? "gets the object late"
+                : (is_handoff ? "keeps the object" : "passes the wake-up on"));
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
+
+  // Direct hand-off tests: `post()` and `free()` give the token or the block
+  // to the first waiting thread. The waiters have a lower priority than the
+  // main thread, so they run only when it sleeps.
+
+  // Long enough for a woken waiter to run and end.
+  constexpr clock::duration_t ho_run_ticks = 2;
+
+  int
+  test_handoff (const char* name)
+  {
+    thread::attributes attr;
+    attr.th_priority = thread::priority::below_normal;
+
+    // A higher priority thread cannot take a token given to a waiter.
+    {
+      semaphore sem{ "sem-ho1" };
+      lw_args w{
+        &sem, nullptr, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false
+      };
+      thread th{ "th-ho1", lw_sem_func, &w, attr };
+      // Let the waiter run and block.
+      sysclock.sleep_for (ho_run_ticks);
+
+      sem.post ();
+      result_t res = sem.try_wait ();
+
+      // Let the waiter run.
+      sysclock.sleep_for (ho_run_ticks);
+      if (!w.done)
+        {
+          // The token was taken; post another one, to end the waiter.
+          sem.post ();
+        }
+      th.join ();
+
+      if (res != EWOULDBLOCK || w.res != result::ok || sem.value () != 0)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - semaphore try_wait() after post() returned %d, "
+                  "the waiter %d\n",
+                  name, static_cast<int> (res), static_cast<int> (w.res));
+          return 1;
+        }
+      // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+      printf ("%s - semaphore post() gives the token to the waiter ok\n",
+              name);
+    }
+
+    // A higher priority thread cannot take a block given to a waiter.
+    {
+      lw_pool pool{ "mp-ho1" };
+      std::uintptr_t* blk = pool.alloc ();
+      lw_args w{
+        nullptr, &pool, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false
+      };
+      thread th{ "th-ho2", lw_pool_func, &w, attr };
+      sysclock.sleep_for (ho_run_ticks);
+
+      pool.free (blk);
+      std::uintptr_t* p = pool.try_alloc ();
+
+      sysclock.sleep_for (ho_run_ticks);
+      if (!w.done)
+        {
+          // The block was taken; free it again, to end the waiter.
+          pool.free (p);
+        }
+      th.join ();
+      if (w.blk != nullptr)
+        {
+          pool.free (w.blk);
+        }
+
+      if (p != nullptr || w.blk != blk)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - memory pool try_alloc() after free() returned %p\n",
+                  name, static_cast<void*> (p));
+          return 1;
+        }
+      // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+      printf ("%s - memory pool free() gives the block to the waiter ok\n",
+              name);
+    }
+
+    // A token given to a waiter which is killed goes to the next waiter.
+    {
+      semaphore sem{ "sem-ho2" };
+      lw_args w1{
+        &sem, nullptr, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false
+      };
+      lw_args w2{
+        &sem, nullptr, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false
+      };
+      thread th1{ "th-ho3", lw_sem_func, &w1, attr };
+      sysclock.sleep_for (ho_run_ticks);
+      thread th2{ "th-ho4", lw_sem_func, &w2, attr };
+      sysclock.sleep_for (ho_run_ticks);
+
+      // The token goes to th1, which cannot run before it is killed.
+      sem.post ();
+      th1.kill ();
+
+      sysclock.sleep_for (ho_run_ticks);
+      bool lost = !w2.done;
+      if (lost)
+        {
+          th2.interrupt ();
+        }
+      th2.join ();
+
+      if (w1.done || lost || w2.res != result::ok || sem.value () != 0)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - semaphore token of a killed waiter %s\n", name,
+                  lost ? "lost" : "not passed on");
+          return 1;
+        }
+      // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+      printf ("%s - semaphore token of a killed waiter passed on ok\n", name);
+    }
+
+    // A block given to a waiter which is killed goes to the next waiter.
+    {
+      lw_pool pool{ "mp-ho2" };
+      std::uintptr_t* blk = pool.alloc ();
+      lw_args w1{ nullptr,         &pool,   nullptr, 0,
+                  ENOTRECOVERABLE, nullptr, 0,       false };
+      lw_args w2{ nullptr,         &pool,   nullptr, 0,
+                  ENOTRECOVERABLE, nullptr, 0,       false };
+      thread th1{ "th-ho5", lw_pool_func, &w1, attr };
+      sysclock.sleep_for (ho_run_ticks);
+      thread th2{ "th-ho6", lw_pool_func, &w2, attr };
+      sysclock.sleep_for (ho_run_ticks);
+
+      // The block goes to th1, which cannot run before it is killed.
+      pool.free (blk);
+      th1.kill ();
+
+      sysclock.sleep_for (ho_run_ticks);
+      bool lost = !w2.done;
+      if (lost)
+        {
+          th2.interrupt ();
+        }
+      th2.join ();
+      if (w2.blk != nullptr)
+        {
+          pool.free (w2.blk);
+        }
+
+      if (w1.done || lost || w2.blk != blk || pool.count () != 0)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - memory pool block of a killed waiter %s\n", name,
+                  lost ? "lost" : "not passed on");
+          return 1;
+        }
+      // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+      printf ("%s - memory pool block of a killed waiter passed on ok\n",
+              name);
+    }
+
     return 0;
   }
 
@@ -4595,14 +4772,16 @@ test_unit_rtos (void)
   // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
   printf ("\n%s - Semaphores, memory pools and message queues\n", test_name);
 
-  // A waiter woken by a single wake-up and then interrupted must pass the
-  // wake-up on to the next waiter; if its deadline passes, it gets the object.
+  // A waiter woken by a single wake-up gets the object even if its deadline
+  // passes before it runs. If it is interrupted, it keeps a semaphore token
+  // or a memory pool block given to it, and passes a message queue wake-up
+  // on to the next waiter.
   {
     semaphore sem{ "sem-lw1" };
     lw_args a{ &sem, nullptr, nullptr, 5, ENOTRECOVERABLE, nullptr, 0, false };
     lw_args c{ &sem, nullptr, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false };
     if (lw_run (test_name, "semaphore timed_wait() timeout", lw_sem_func,
-                lw_sem_release, a, c, false)
+                lw_sem_release, a, c, false, true)
         != 0)
       {
         return 1;
@@ -4614,7 +4793,7 @@ test_unit_rtos (void)
     lw_args a{ &sem, nullptr, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false };
     lw_args c{ &sem, nullptr, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false };
     if (lw_run (test_name, "semaphore wait() interrupted", lw_sem_func,
-                lw_sem_release, a, c, true)
+                lw_sem_release, a, c, true, true)
         != 0)
       {
         return 1;
@@ -4631,7 +4810,7 @@ test_unit_rtos (void)
       nullptr, &pool, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false
     };
     if (lw_run (test_name, "memory pool timed_alloc() timeout", lw_pool_func,
-                lw_pool_release, a, c, false)
+                lw_pool_release, a, c, false, true)
         != 0)
       {
         return 1;
@@ -4648,7 +4827,7 @@ test_unit_rtos (void)
       nullptr, &pool, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false
     };
     if (lw_run (test_name, "memory pool timed_alloc() interrupted",
-                lw_pool_func, lw_pool_release, a, c, true)
+                lw_pool_func, lw_pool_release, a, c, true, true)
         != 0)
       {
         return 1;
@@ -4664,7 +4843,7 @@ test_unit_rtos (void)
       nullptr, nullptr, &queue, 0, ENOTRECOVERABLE, nullptr, 0, false
     };
     if (lw_run (test_name, "message queue timed_receive() interrupted",
-                lw_queue_func, lw_queue_release, a, c, true)
+                lw_queue_func, lw_queue_release, a, c, true, false)
         != 0)
       {
         return 1;
@@ -4680,12 +4859,17 @@ test_unit_rtos (void)
       nullptr, nullptr, &queue, 0, ENOTRECOVERABLE, nullptr, 0, false
     };
     if (lw_run (test_name, "message queue timed_receive() timeout",
-                lw_queue_func, lw_queue_release, a, c, false)
+                lw_queue_func, lw_queue_release, a, c, false, false)
         != 0)
       {
         return 1;
       }
   }
+
+  if (test_handoff (test_name) != 0)
+    {
+      return 1;
+    }
 
   if (test_storage_alignment (test_name) != 0)
     {
