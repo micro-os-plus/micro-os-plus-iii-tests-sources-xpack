@@ -2107,6 +2107,244 @@ namespace
 } // namespace
 
 // ----------------------------------------------------------------------------
+// A robust mutex tells its next owner that the previous one terminated.
+
+namespace
+{
+#pragma GCC diagnostic push
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif
+
+  struct rb_args
+  {
+    mutex* mx;
+    int locks;
+    bool must_exit;
+    result_t volatile lock_res;
+    result_t volatile unlock_res;
+  };
+
+#pragma GCC diagnostic pop
+
+  // The waits expire, to report a failure instead of blocking the test.
+  constexpr clock::duration_t rb_rescue_ticks = 100;
+
+  // Lock the mutex, possibly several times, then either end while owning it,
+  // or wait to be killed.
+  void*
+  rb_owner_func (void* args)
+  {
+    rb_args& a = *static_cast<rb_args*> (args);
+    for (int i = 0; i < a.locks; ++i)
+      {
+        a.lock_res = a.mx->timed_lock (rb_rescue_ticks);
+      }
+    while (!a.must_exit)
+      {
+        sysclock.sleep_for (1000);
+      }
+    return nullptr;
+  }
+
+  // Wait for the mutex, and unlock it without calling consistent().
+  void*
+  rb_waiter_func (void* args)
+  {
+    rb_args& a = *static_cast<rb_args*> (args);
+    a.lock_res = a.mx->timed_lock (rb_rescue_ticks);
+    if (a.lock_res == result::ok || a.lock_res == EOWNERDEAD)
+      {
+        a.unlock_res = a.mx->unlock ();
+      }
+    return nullptr;
+  }
+
+  bool
+  rb_check (const char* name, const char* what, result_t res,
+            result_t expected)
+  {
+    if (res == expected)
+      {
+        return true;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - robust mutex, %s returned %d, expected %d\n", name, what,
+            static_cast<int> (res), static_cast<int> (expected));
+    return false;
+  }
+
+  // The owner is killed, nobody waits; the state is then made consistent.
+  bool
+  rb_test_consistent (const char* name, mutex& mx, int locks)
+  {
+    rb_args a{ &mx, locks, false, result::ok, result::ok };
+
+    // Above the current thread, so it runs at once, until it sleeps.
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    // The second owner terminates too, without calling consistent().
+    for (int i = 0; i < 2; ++i)
+      {
+        thread th{ "th-rb-1", rb_owner_func, &a, attr };
+        th.kill ();
+
+        // The second lock of a recursive mutex does not report it again.
+        if (!rb_check (name, "lock() by the thread to be killed", a.lock_res,
+                       (i == 0 || locks > 1) ? result_t{ result::ok }
+                                             : result_t{ EOWNERDEAD }))
+          {
+            return false;
+          }
+      }
+
+    return rb_check (name, "timed_lock() after kill()",
+                     mx.timed_lock (rb_rescue_ticks), EOWNERDEAD)
+           && rb_check (name, "consistent()", mx.consistent (), result::ok)
+           && rb_check (name, "unlock() after consistent()", mx.unlock (),
+                        result::ok)
+           && rb_check (name, "try_lock() when consistent", mx.try_lock (),
+                        result::ok)
+           && rb_check (name, "unlock() when consistent", mx.unlock (),
+                        result::ok);
+  }
+
+  // The owner ends by itself; the next owner must not wait for the idle
+  // thread to destroy it.
+  bool
+  rb_test_exit (const char* name, mutex& mx)
+  {
+    rb_args a{ &mx, 1, true, result::ok, result::ok };
+
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    thread th{ "th-rb-2", rb_owner_func, &a, attr };
+
+    result_t res = mx.try_lock ();
+    if (res == result::ok || res == EOWNERDEAD)
+      {
+        if (res == EOWNERDEAD)
+          {
+            mx.consistent ();
+          }
+        mx.unlock ();
+      }
+    th.join ();
+    return rb_check (name, "try_lock() after exit()", res, EOWNERDEAD);
+  }
+
+  // The owner is killed while two threads wait. The first one gets the
+  // mutex, and abandons it; the second one must not wait for ever.
+  bool
+  rb_test_waiters (const char* name, mutex& mx)
+  {
+    rb_args owner_args{ &mx, 1, false, result::ok, result::ok };
+    rb_args args1{ &mx, 0, false, result::ok, result::ok };
+    rb_args args2{ &mx, 0, false, result::ok, result::ok };
+
+    thread::attributes attr;
+    attr.th_priority = thread::priority::high;
+    thread owner{ "th-rb-3", rb_owner_func, &owner_args, attr };
+    attr.th_priority = thread::priority::above_normal;
+    thread th1{ "th-rb-4", rb_waiter_func, &args1, attr };
+    thread th2{ "th-rb-5", rb_waiter_func, &args2, attr };
+    // Be sure that both wait.
+    sysclock.sleep_for (2);
+
+    owner.kill ();
+    th1.join ();
+    th2.join ();
+
+    bool ok = rb_check (name, "timed_lock() of the first waiter",
+                        args1.lock_res, EOWNERDEAD)
+              && rb_check (name, "unlock() of the first waiter",
+                           args1.unlock_res, ENOTRECOVERABLE)
+              && rb_check (name, "timed_lock() of the second waiter",
+                           args2.lock_res, ENOTRECOVERABLE)
+              && rb_check (name, "lock() when unusable", mx.lock (),
+                           ENOTRECOVERABLE)
+              && rb_check (name, "try_lock() when unusable", mx.try_lock (),
+                           ENOTRECOVERABLE);
+
+    // It can be used again after a reset.
+    mx.reset ();
+    return rb_check (name, "try_lock() after reset()", mx.try_lock (),
+                     result::ok)
+           && rb_check (name, "unlock() after reset()", mx.unlock (),
+                        result::ok)
+           && ok;
+  }
+
+  // A stalled recursive mutex of a killed thread is released completely.
+  bool
+  rb_test_stalled (const char* name)
+  {
+    mutex_recursive mx{ "rb-mx-s" };
+    rb_args a{ &mx, 2, false, result::ok, result::ok };
+
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    thread th{ "th-rb-6", rb_owner_func, &a, attr };
+    th.kill ();
+
+    result_t res = mx.timed_lock (rb_rescue_ticks);
+    if (res != result::ok)
+      {
+        // Still owned by the thread which does not exist.
+        mx.reset ();
+      }
+    else
+      {
+        mx.unlock ();
+      }
+    return rb_check (name, "timed_lock() of a stalled recursive mutex", res,
+                     result::ok);
+  }
+
+  int
+  test_robust_mutexes (const char* name)
+  {
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("\n%s - Robust mutexes\n", name);
+
+    bool ok = true;
+    for (auto protocol : { mutex::protocol::none, mutex::protocol::inherit,
+                           mutex::protocol::protect })
+      {
+        mutex::attributes attr;
+        attr.mx_robustness = mutex::robustness::robust;
+        attr.mx_protocol = protocol;
+        mutex mx{ "rb-mx", attr };
+
+        // Use all of them, to report all the failures.
+        ok = rb_test_consistent (name, mx, 1) && ok;
+        mx.reset ();
+        ok = rb_test_exit (name, mx) && ok;
+        mx.reset ();
+        ok = rb_test_waiters (name, mx) && ok;
+        mx.reset ();
+
+        mutex::attributes_recursive attr_recursive;
+        attr_recursive.mx_robustness = mutex::robustness::robust;
+        attr_recursive.mx_protocol = protocol;
+        mutex mx_recursive{ "rb-mx-r", attr_recursive };
+        ok = rb_test_consistent (name, mx_recursive, 2) && ok;
+        mx_recursive.reset ();
+      }
+    ok = rb_test_stalled (name) && ok;
+
+    if (ok)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - robust mutexes ok\n", name);
+      }
+    return ok ? 0 : 1;
+  }
+} // namespace
+
+// ----------------------------------------------------------------------------
 
 int
 test_unit_rtos (void)
@@ -3107,6 +3345,13 @@ test_unit_rtos (void)
   // ==========================================================================
 
   if (test_switches (test_name) != 0)
+    {
+      return 1;
+    }
+
+  // ==========================================================================
+
+  if (test_robust_mutexes (test_name) != 0)
     {
       return 1;
     }
