@@ -15,6 +15,7 @@
 
 #include <cmsis-plus/rtos/os-c-api.h>
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -51,6 +52,170 @@ tmfunc_count (void* args __attribute__ ((unused)))
     } \
   while (0)
 
+static os_thread_t worker;
+
+// ----------------------------------------------------------------------------
+
+static volatile bool yield_stop;
+static volatile unsigned int yield_count;
+
+static void*
+yield_func (void* args __attribute__ ((unused)))
+{
+  while (!yield_stop)
+    {
+      yield_count = yield_count + 1;
+      os_this_thread_yield ();
+    }
+  return NULL;
+}
+
+static int
+test_yield (void)
+{
+  yield_stop = false;
+  yield_count = 0;
+  os_thread_construct (&worker, "yield", yield_func, NULL, NULL);
+
+  // Each yield must run the other thread, which has the same priority.
+  for (int i = 0; i < 100; ++i)
+    {
+      os_this_thread_yield ();
+    }
+  unsigned int count = yield_count;
+
+  yield_stop = true;
+  os_thread_join (&worker, NULL);
+  os_thread_destruct (&worker);
+
+  CHECK (count >= 99);
+
+  printf ("%s - yield ok\n", test_name);
+  return 0;
+}
+
+// ----------------------------------------------------------------------------
+
+static volatile os_result_t interrupt_first;
+static volatile os_result_t interrupt_pending;
+static volatile os_result_t interrupt_cleared;
+static volatile bool interrupt_seen;
+static volatile bool interrupt_previous;
+
+static void*
+interrupt_func (void* args __attribute__ ((unused)))
+{
+  interrupt_first = os_sysclock_sleep_for (1000);
+  interrupt_seen = os_thread_is_interrupted (os_this_thread ());
+
+  // The flag is still set, so a new wait returns immediately.
+  interrupt_pending = os_sysclock_sleep_for (1000);
+
+  interrupt_previous = os_thread_interrupt (os_this_thread (), false);
+  interrupt_cleared = os_sysclock_sleep_for (1);
+  return NULL;
+}
+
+static int
+test_interrupt (void)
+{
+  os_clock_timestamp_t begin = os_sysclock_steady_now ();
+
+  os_thread_construct (&worker, "interrupt", interrupt_func, NULL, NULL);
+  os_sysclock_sleep_for (3);
+  CHECK (!os_thread_is_interrupted (&worker));
+  CHECK (!os_thread_interrupt (&worker, true));
+
+  os_thread_join (&worker, NULL);
+  os_thread_destruct (&worker);
+
+  CHECK (interrupt_first == EINTR);
+  CHECK (interrupt_seen);
+  CHECK (interrupt_pending == EINTR);
+  CHECK (interrupt_previous);
+  CHECK (interrupt_cleared == ETIMEDOUT);
+  CHECK (os_sysclock_steady_now () - begin < 1000);
+
+  printf ("%s - thread interruption ok\n", test_name);
+  return 0;
+}
+
+// ----------------------------------------------------------------------------
+
+static void*
+flags_func (void* args __attribute__ ((unused)))
+{
+  os_this_thread_flags_wait (0x8, NULL,
+                             os_flags_mode_all | os_flags_mode_clear);
+  return NULL;
+}
+
+static bool
+is_child (os_thread_t* parent, os_thread_t* child)
+{
+  os_iterator_t end = os_children_threads_iter_end (parent);
+  for (os_iterator_t it = os_children_threads_iter_begin (parent); it != end;
+       it = os_children_threads_iter_next (it))
+    {
+      if (os_children_threads_iter_get (it) == child)
+        {
+          return true;
+        }
+    }
+  return false;
+}
+
+static int
+test_thread_functions (void)
+{
+  static int args;
+
+  os_thread_construct (&worker, "flags", flags_func, &args, NULL);
+  os_sysclock_sleep_for (2);
+
+  CHECK (os_thread_get_function_args (&worker) == &args);
+
+  // The flags of another thread, while it waits for a different flag.
+  os_thread_flags_raise (&worker, 0x5, NULL);
+  CHECK (os_thread_flags_get (&worker, 0x4, 0) == 0x4);
+  CHECK (os_thread_flags_get (&worker, 0x4, os_flags_mode_clear) == 0x4);
+  CHECK (os_thread_flags_get (&worker, 0, 0) == 0x1);
+
+  // A detached thread is no longer a child of the thread that created it.
+  CHECK (is_child (os_this_thread (), &worker));
+  CHECK (os_thread_detach (&worker) == os_ok);
+  CHECK (!is_child (os_this_thread (), &worker));
+  CHECK (is_child (NULL, &worker));
+
+#if defined(OS_INCLUDE_RTOS_STATISTICS_THREAD_CONTEXT_SWITCHES)
+  // The worker is suspended, so its statistics do not change.
+  CHECK (os_thread_stat_get_context_switches (&worker) > 0);
+  os_thread_stat_clear (&worker);
+  CHECK (os_thread_stat_get_context_switches (&worker) == 0);
+
+  {
+    // No context switches in the critical section.
+    os_irq_state_t state = os_irq_critical_enter ();
+    os_statistics_counter_t before = os_sched_stat_get_context_switches ();
+    os_sched_stat_clear ();
+    os_statistics_counter_t after = os_sched_stat_get_context_switches ();
+    os_irq_critical_exit (state);
+
+    CHECK (before > 0);
+    CHECK (after == 0);
+  }
+#endif
+
+  os_thread_flags_raise (&worker, 0x8, NULL);
+  os_sysclock_sleep_for (5);
+  CHECK (os_thread_get_state (&worker) == os_thread_state_destroyed);
+  CHECK (os_thread_detach (&worker) == EINVAL);
+  os_thread_destruct (&worker);
+
+  printf ("%s - thread functions ok\n", test_name);
+  return 0;
+}
+
 // ----------------------------------------------------------------------------
 
 static int
@@ -85,6 +250,51 @@ test_idle_priority (void)
 
 // ----------------------------------------------------------------------------
 
+static os_mutex_t inherit_mutex;
+static volatile os_thread_prio_t inherit_before;
+static volatile os_thread_prio_t inherit_during;
+static volatile os_thread_prio_t inherit_after;
+
+static void*
+inherit_func (void* args __attribute__ ((unused)))
+{
+  os_mutex_lock (&inherit_mutex);
+  inherit_before = os_thread_get_priority_inherited (os_this_thread ());
+  os_sysclock_sleep_for (5); // Now the main thread waits for the mutex.
+  inherit_during = os_thread_get_priority_inherited (os_this_thread ());
+  os_mutex_unlock (&inherit_mutex);
+  inherit_after = os_thread_get_priority_inherited (os_this_thread ());
+  return NULL;
+}
+
+static int
+test_priority_inherited (void)
+{
+  os_mutex_construct (&inherit_mutex, "inherit", NULL);
+
+  os_thread_attr_t attr;
+  os_thread_attr_init (&attr);
+  attr.th_priority = os_thread_priority_below_normal;
+  os_thread_construct (&worker, "inherit", inherit_func, NULL, &attr);
+
+  os_sysclock_sleep_for (2);
+  os_mutex_lock (&inherit_mutex);
+  os_mutex_unlock (&inherit_mutex);
+
+  os_thread_join (&worker, NULL);
+  os_thread_destruct (&worker);
+  os_mutex_destruct (&inherit_mutex);
+
+  CHECK (inherit_before == os_thread_priority_none);
+  CHECK (inherit_during == os_thread_get_priority (os_this_thread ()));
+  CHECK (inherit_after == os_thread_priority_none);
+
+  printf ("%s - inherited priority ok\n", test_name);
+  return 0;
+}
+
+// ----------------------------------------------------------------------------
+
 static int
 test_clocks (void)
 {
@@ -99,7 +309,65 @@ test_clocks (void)
   os_sysclock_sleep_for (2);
   CHECK (os_sysclock_steady_now () >= before + 2);
 
+  // No ticks are counted in the critical section.
+  os_irq_state_t state = os_irq_critical_enter ();
+  before = os_sysclock_steady_now ();
+  generic = os_clock_update_for_slept_time (os_clock_get_sysclock (), 10);
+  after = os_sysclock_steady_now ();
+  os_irq_critical_exit (state);
+
+  CHECK (generic == before + 10);
+  CHECK (after == before + 10);
+
+  CHECK (os_hrclock_get_input_clock_frequency_hz ()
+         >= OS_INTEGER_SYSTICK_FREQUENCY_HZ);
+
   printf ("%s - clocks ok\n", test_name);
+  return 0;
+}
+
+// ----------------------------------------------------------------------------
+
+static int
+test_memory (void)
+{
+  os_memory_t* memory = os_memory_get_default ();
+
+  CHECK (os_memory_get_name (memory) != NULL);
+
+  os_sched_state_t state = os_sched_lock ();
+
+  size_t allocations = os_memory_get_allocations (memory);
+  size_t deallocations = os_memory_get_deallocations (memory);
+#if defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M')
+  size_t chunks = os_memory_get_allocated_chunks (memory);
+#endif
+
+  void* block = os_memory_allocate (memory, 32, sizeof (void*));
+
+  allocations = os_memory_get_allocations (memory) - allocations;
+#if defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M')
+  chunks = os_memory_get_allocated_chunks (memory) - chunks;
+#endif
+  size_t allocated = os_memory_get_allocated_bytes (memory);
+  size_t max_allocated = os_memory_get_max_allocated_bytes (memory);
+
+  os_memory_deallocate (memory, block, 32, sizeof (void*));
+  deallocations = os_memory_get_deallocations (memory) - deallocations;
+
+  os_sched_set_locked (state);
+
+  CHECK (block != NULL);
+  CHECK (max_allocated >= allocated);
+#if defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M')
+  // The host memory resource does not count the chunks and the bytes.
+  CHECK (max_allocated >= 32);
+  CHECK (chunks == 1);
+#endif
+  CHECK (allocations == 1);
+  CHECK (deallocations == 1);
+
+  printf ("%s - memory statistics ok\n", test_name);
   return 0;
 }
 
@@ -225,8 +493,10 @@ test_unit_c_api (void)
 
   printf ("\n%s - Functions\n", test_name);
 
-  if (test_idle_priority () != 0 || test_clocks () != 0
-      || test_long_queue () != 0)
+  if (test_yield () != 0 || test_interrupt () != 0
+      || test_thread_functions () != 0 || test_idle_priority () != 0
+      || test_priority_inherited () != 0 || test_clocks () != 0
+      || test_memory () != 0 || test_long_queue () != 0)
     {
       return 1;
     }
