@@ -351,8 +351,9 @@ namespace
   // --------------------------------------------------------------------------
 
   // Waiters for the single wake-up tests: the releasing call wakes
-  // only one waiter; if it leaves (timeout, interrupt) before it runs,
-  // the wake-up must be passed on to the next one.
+  // only one waiter; if it is interrupted before it runs, the wake-up must
+  // be passed on to the next one; if its deadline passes before it runs,
+  // it must still get the object.
 
   using lw_pool = memory_pool_inclusive<std::uintptr_t, 1>;
   using lw_queue = message_queue_inclusive<std::uintptr_t, 1>;
@@ -394,8 +395,11 @@ namespace
     lw_args* p = static_cast<lw_args*> (args);
     p->blk = (p->timeout != 0) ? p->pool->timed_alloc (p->timeout)
                                : p->pool->alloc ();
-    p->res = (p->blk != nullptr) ? static_cast<result_t> (result::ok)
-                                 : static_cast<result_t> (ETIMEDOUT);
+    p->res = result::ok;
+    if (p->blk == nullptr)
+      {
+        p->res = this_thread::thread ().interrupted () ? EINTR : ETIMEDOUT;
+      }
     p->done = true;
     return nullptr;
   }
@@ -422,6 +426,9 @@ namespace
       }
   }
 
+  // Long enough for any scenario; used to end it when the test fails.
+  constexpr clock::duration_t late_rescue_ticks = 200;
+
   // The block allocated by the main thread in the pool test.
   std::uintptr_t* lw_main_blk;
 
@@ -447,8 +454,9 @@ namespace
 
   // Waiter A (high) and waiter C (above_normal) block with `func`. With
   // the scheduler locked, `release` wakes A, the head of the waiting
-  // list, and A is made to leave, by an interrupt or by its timeout
-  // expiring, before it can run. C must then get the resource.
+  // list, which cannot run. If A is interrupted, C must get the resource.
+  // If the timeout of A expires, A must still get it, and C only after
+  // another release.
   int
   lw_run (const char* name, const char* what, void* (*func) (void*),
           void (*release) (lw_args&), lw_args& a, lw_args& c, bool interrupt)
@@ -480,6 +488,16 @@ namespace
     // Let both waiters run.
     sysclock.sleep_for (2);
 
+    bool early = false;
+    if (!interrupt)
+      {
+        early = c.done;
+        // Used only by the pool test.
+        lw_main_blk = a.blk;
+        release (c);
+        sysclock.sleep_for (2);
+      }
+
     bool lost = !c.done;
     if (lost)
       {
@@ -489,17 +507,19 @@ namespace
     tha.join ();
     thc.join ();
 
-    result_t expected = interrupt ? EINTR : ETIMEDOUT;
-    if (a.res != expected || lost || c.res != result::ok)
+    result_t expected = interrupt ? result_t{ EINTR } : result_t{ result::ok };
+    if (a.res != expected || early || lost || c.res != result::ok)
       {
         // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
         printf ("%s - %s: first waiter returned %d, next waiter %s\n", name,
-                what, static_cast<int> (a.res), lost ? "not woken" : "woken");
+                what, static_cast<int> (a.res),
+                lost ? "not woken" : (early ? "woken too early" : "woken"));
         return 1;
       }
 
     // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
-    printf ("%s - %s passes the wake-up on ok\n", name, what);
+    printf ("%s - %s %s ok\n", name, what,
+            interrupt ? "passes the wake-up on" : "gets the object late");
     return 0;
   }
 
@@ -3220,6 +3240,247 @@ namespace
       }
     return ret;
   }
+
+  // --------------------------------------------------------------------------
+
+#pragma GCC diagnostic push
+#if defined(__clang__)
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__)
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif
+
+  // Not a scoped enumeration, to allow a default case.
+  enum : uint8_t
+  {
+    late_mutex_lock,
+    late_semaphore_wait,
+    late_queue_receive,
+    late_queue_send,
+    late_pool_alloc,
+    late_event_flags_wait,
+    late_thread_flags_wait
+  };
+
+  struct late_objects
+  {
+    mutex mx{ "lt-mx" };
+    semaphore_counting sem{ "lt-sem", 2, 0 };
+    sw_queue receive_queue{ "lt-mqr" };
+    sw_queue send_queue{ "lt-mqs" };
+    sw_pool pool{ "lt-mp" };
+    event_flags ev{ "lt-ev" };
+  };
+
+  struct late_args
+  {
+    late_objects* objects;
+    uint8_t kind;
+    clock::duration_t timeout;
+    result_t volatile res;
+  };
+
+  struct late_case
+  {
+    uint8_t kind;
+    const char* what;
+  };
+#pragma GCC diagnostic pop
+
+  void*
+  late_func (void* args)
+  {
+    late_args& a = *static_cast<late_args*> (args);
+    late_objects& o = *a.objects;
+    std::uintptr_t msg = 1;
+    switch (a.kind)
+      {
+      case late_mutex_lock:
+        a.res = o.mx.timed_lock (a.timeout);
+        if (a.res == result::ok)
+          {
+            o.mx.unlock ();
+          }
+        break;
+
+      case late_semaphore_wait:
+        a.res = o.sem.timed_wait (a.timeout);
+        break;
+
+      case late_queue_receive:
+        a.res = o.receive_queue.timed_receive (&msg, a.timeout);
+        break;
+
+      case late_queue_send:
+        a.res = o.send_queue.timed_send (&msg, a.timeout);
+        break;
+
+      case late_pool_alloc:
+        {
+          std::uintptr_t* block = o.pool.timed_alloc (a.timeout);
+          a.res = (block != nullptr) ? result_t{ result::ok }
+                                     : result_t{ ETIMEDOUT };
+          if (block != nullptr)
+            {
+              o.pool.free (block);
+            }
+        }
+        break;
+
+      case late_event_flags_wait:
+        a.res = o.ev.timed_wait (1, a.timeout);
+        break;
+
+      case late_thread_flags_wait:
+      default:
+        a.res = this_thread::flags_timed_wait (1, a.timeout);
+        break;
+      }
+    return nullptr;
+  }
+
+  // The object becomes available while the thread waits, but the thread runs
+  // only after the deadline, so it must get the object. When the object is
+  // not available, the function must fail with a timeout, also when the
+  // timeout is zero.
+  int
+  test_late_waits (const char* name)
+  {
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("\n%s - Timed waits satisfied before the deadline\n", name);
+
+    const late_case cases[] = {
+      { late_mutex_lock, "mutex timed_lock()" },
+      { late_semaphore_wait, "semaphore timed_wait()" },
+      { late_queue_receive, "message queue timed_receive()" },
+      { late_queue_send, "message queue timed_send()" },
+      { late_pool_alloc, "memory pool timed_alloc()" },
+      { late_event_flags_wait, "event flags timed_wait()" },
+      { late_thread_flags_wait, "thread flags_timed_wait()" },
+    };
+    constexpr clock::duration_t ticks = 5;
+
+    int ret = 0;
+    for (auto&& c : cases)
+      {
+        // Available, not available, and not available with a zero timeout.
+        for (int i = 0; i < 3; ++i)
+          {
+            bool is_available = i == 0;
+            late_objects o;
+            std::uintptr_t msg = 1;
+
+            // Make the object not available.
+            o.mx.lock ();
+            o.send_queue.try_send (&msg);
+            std::uintptr_t* block = o.pool.try_alloc ();
+
+            late_args a{ &o, c.kind, (i == 2) ? 0 : ticks, ENOTRECOVERABLE };
+            thread::priority_t prio = this_thread::thread ().priority ();
+
+            // Above this thread, so it starts at once, and waits.
+            thread::attributes attr;
+            attr.th_priority = thread::priority::high;
+            thread th{ "th-late", late_func, &a, attr };
+
+            {
+              // ----- Enter critical section -------------------------------
+              scheduler::critical_section scs;
+
+              if (is_available)
+                {
+                  switch (c.kind)
+                    {
+                    case late_mutex_lock:
+                      o.mx.unlock ();
+                      break;
+
+                    case late_semaphore_wait:
+                      o.sem.post ();
+                      break;
+
+                    case late_queue_receive:
+                      o.receive_queue.try_send (&msg);
+                      break;
+
+                    case late_queue_send:
+                      o.send_queue.try_receive (&msg);
+                      break;
+
+                    case late_pool_alloc:
+                      o.pool.free (block);
+                      block = nullptr;
+                      break;
+
+                    case late_event_flags_wait:
+                      o.ev.raise (1);
+                      break;
+
+                    case late_thread_flags_wait:
+                    default:
+                      th.flags_raise (1);
+                      break;
+                    }
+                }
+              lw_busy_wait (2 * ticks);
+              // ----- Exit critical section --------------------------------
+            }
+            th.join ();
+
+            bool is_restored = this_thread::thread ().priority () == prio;
+            if (block != nullptr)
+              {
+                o.pool.free (block);
+              }
+            if (o.mx.owner () == &this_thread::thread ())
+              {
+                o.mx.unlock ();
+              }
+
+            result_t expected = is_available ? result_t{ result::ok }
+                                             : result_t{ ETIMEDOUT };
+            if (a.res != expected || !is_restored)
+              {
+                // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+                printf (
+                    "%s - %s, %s, timeout %u: returned %d, expected %d%s\n",
+                    name, c.what, is_available ? "available" : "not available",
+                    static_cast<unsigned int> (a.timeout),
+                    static_cast<int> (a.res), static_cast<int> (expected),
+                    is_restored ? "" : ", priority not restored");
+                ret = 1;
+              }
+          }
+      }
+
+    // A zero timeout waits for the next tick; otherwise a loop would not let
+    // the threads with lower priorities run.
+    {
+      semaphore_counting sem{ "lt-zero", 1, 0 };
+      constexpr unsigned int calls = 10;
+      clock::timestamp_t begin = sysclock.now ();
+      for (unsigned int i = 0; i < calls; ++i)
+        {
+          sem.timed_wait (0);
+        }
+      unsigned int elapsed
+          = static_cast<unsigned int> (sysclock.now () - begin);
+      if (elapsed < calls - 1)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - %u calls of timed_wait (0) took only %u ticks\n", name,
+                  calls, elapsed);
+          ret = 1;
+        }
+    }
+
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - timed waits satisfied before the deadline ok\n", name);
+      }
+    return ret;
+  }
 } // namespace
 
 // ----------------------------------------------------------------------------
@@ -3575,8 +3836,8 @@ test_unit_rtos (void)
   }
 
   {
-    // unlock() wakes a single waiter; if that waiter times out before
-    // it runs, the wake-up must be passed to the next waiter.
+    // unlock() wakes a single waiter; if the deadline passes before that
+    // waiter runs, it must still get the mutex, then the next waiter.
     mutex mx{ "mx-lw" };
     thread::attributes th_attr;
 
@@ -3620,17 +3881,16 @@ test_unit_rtos (void)
     tha.join ();
     thc.join ();
 
-    if (a.res != ETIMEDOUT || lost || c.res != result::ok)
+    if (a.res != result::ok || lost || c.res != result::ok)
       {
         // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
-        printf ("%s - timed out waiter returned %d, next waiter %s\n",
-                test_name, static_cast<int> (a.res),
-                lost ? "not woken" : "woken");
+        printf ("%s - late waiter returned %d, next waiter %s\n", test_name,
+                static_cast<int> (a.res), lost ? "not woken" : "woken");
         return 1;
       }
 
     // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
-    printf ("%s - timed_lock() timeout passes the wake-up on ok\n", test_name);
+    printf ("%s - timed_lock() timeout gets the mutex late ok\n", test_name);
   }
 
   {
@@ -3733,8 +3993,8 @@ test_unit_rtos (void)
   // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
   printf ("\n%s - Semaphores, memory pools and message queues\n", test_name);
 
-  // A waiter woken by a single wake-up and then leaving (timeout,
-  // interrupt) must pass the wake-up on to the next waiter.
+  // A waiter woken by a single wake-up and then interrupted must pass the
+  // wake-up on to the next waiter; if its deadline passes, it gets the object.
   {
     semaphore sem{ "sem-lw1" };
     lw_args a{ &sem, nullptr, nullptr, 5, ENOTRECOVERABLE, nullptr, 0, false };
@@ -3775,6 +4035,38 @@ test_unit_rtos (void)
         return 1;
       }
     pool.free (c.blk);
+  }
+
+  {
+    lw_pool pool{ "mp-lw2" };
+    lw_main_blk = pool.alloc ();
+    lw_args a{ nullptr,         &pool,   nullptr, late_rescue_ticks,
+               ENOTRECOVERABLE, nullptr, 0,       false };
+    lw_args c{
+      nullptr, &pool, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false
+    };
+    if (lw_run (test_name, "memory pool timed_alloc() interrupted",
+                lw_pool_func, lw_pool_release, a, c, true)
+        != 0)
+      {
+        return 1;
+      }
+    pool.free (c.blk);
+  }
+
+  {
+    lw_queue queue{ "mq-lw2" };
+    lw_args a{ nullptr,         nullptr, &queue, late_rescue_ticks,
+               ENOTRECOVERABLE, nullptr, 0,      false };
+    lw_args c{
+      nullptr, nullptr, &queue, 0, ENOTRECOVERABLE, nullptr, 0, false
+    };
+    if (lw_run (test_name, "message queue timed_receive() interrupted",
+                lw_queue_func, lw_queue_release, a, c, true)
+        != 0)
+      {
+        return 1;
+      }
   }
 
   {
@@ -4243,6 +4535,13 @@ test_unit_rtos (void)
   // ==========================================================================
 
   if (test_condvar_relock (test_name) != 0)
+    {
+      return 1;
+    }
+
+  // ==========================================================================
+
+  if (test_late_waits (test_name) != 0)
     {
       return 1;
     }
