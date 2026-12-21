@@ -212,6 +212,22 @@ The following folders should be passed to the compiler during the build:
 - `sources/unit/src/main.cpp`
 - `sources/unit/src/...`
 
+#### usart
+
+##### Include folders
+
+The following folders should be passed to the compiler during the build:
+
+- `sources/usart/include`
+
+##### Source files
+
+- `sources/usart/src/main.cpp`
+
+The test uses the `<test-usart.h>` header of the platform, which defines
+the `test_usart` class, with the `open()`, `write()`, and `close()` members.
+The expected output is in `sources/usart/expected-output.txt`.
+
 #### Preprocessor definitions
 
 - none
@@ -237,6 +253,7 @@ add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/mutex-stress")
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/rtos-apis")
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/unit")
+add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/usart")
 ```
 
 The result is an interface library that can be added as an application
@@ -257,6 +274,7 @@ test::cmsis-os-validator
 test::instrumentation
 test::mutex-stress
 test::rto-apis
+test::usart
 ```
 
 ### Examples
