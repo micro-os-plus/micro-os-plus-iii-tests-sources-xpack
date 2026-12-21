@@ -3222,20 +3222,37 @@ namespace
     return ret;
   }
 
+#pragma GCC diagnostic push
+#if defined(__GNUC__) // Both GCC and Clang, since Clang defines it too.
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif // defined(__GNUC__)
+
+  // A case of pi_test_chain_broken(): its name, and the result expected
+  // from the thread in the middle of the chain.
+  struct pi_chain_case
+  {
+    const char* what;
+    result_t expected;
+  };
+
+#pragma GCC diagnostic pop
+
   // The thread in the middle of the chain no longer waits; this thread must
   // no longer inherit the priority of the last one.
   int
   pi_test_chain_broken (const char* name)
   {
-    const char* const what[]
-        = { "timeout in a chain", "interrupt() in a chain",
-            "kill() in a chain", "kill() at the end of a chain" };
-    const result_t expected[]
-        = { ETIMEDOUT, EINTR, ENOTRECOVERABLE, result::ok };
+    const pi_chain_case cases[] = {
+      { "timeout in a chain", ETIMEDOUT },
+      { "interrupt() in a chain", EINTR },
+      { "kill() in a chain", ENOTRECOVERABLE },
+      { "kill() at the end of a chain", result::ok },
+    };
     constexpr clock::duration_t short_ticks = 5;
 
     int ret = 0;
-    for (unsigned int i = 0; i < 4; ++i)
+    unsigned int i = 0;
+    for (auto&& c : cases)
       {
         thread& crt = this_thread::thread ();
         thread::priority_t prio = crt.priority ();
@@ -3251,7 +3268,7 @@ namespace
         thread th1{ "th-pi-b1", pi_link_func, &a1, attr };
         attr.th_priority = thread::priority::high;
         thread th2{ "th-pi-b2", pi_link_func, &a2, attr };
-        ret |= pi_check (name, what[i], crt, thread::priority::high);
+        ret |= pi_check (name, c.what, crt, thread::priority::high);
 
         thread::priority_t after = prio;
         switch (i)
@@ -3273,19 +3290,20 @@ namespace
           default:
             th2.kill ();
             after = thread::priority::above_normal;
-            ret |= pi_check (name, what[i], th1, after);
+            ret |= pi_check (name, c.what, th1, after);
             break;
           }
-        ret |= pi_check (name, what[i], crt, after);
+        ret |= pi_check (name, c.what, crt, after);
 
         m1.unlock ();
         th1.join ();
         th2.join ();
-        ret |= pi_check (name, what[i], crt, prio);
-        ret |= pi_check_result (name, what[i], a1.res, expected[i]);
-        ret |= pi_check_result (name, what[i], a2.res,
+        ret |= pi_check (name, c.what, crt, prio);
+        ret |= pi_check_result (name, c.what, a1.res, c.expected);
+        ret |= pi_check_result (name, c.what, a2.res,
                                 (i == 3) ? result_t{ ENOTRECOVERABLE }
                                          : result_t{ result::ok });
+        ++i;
       }
     return ret;
   }
@@ -4345,7 +4363,7 @@ namespace
     clock::timestamp_t begin = sysclock.now ();
     while (sysclock.now () == begin)
       {
-        ;
+        __asm__ volatile ("" ::: "memory");
       }
     *static_cast<bool volatile*> (args) = true;
     return nullptr;
