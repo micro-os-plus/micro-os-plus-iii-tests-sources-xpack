@@ -476,6 +476,8 @@ test_cpp_api (void)
 
     this_thread::thread ().flags_raise (0x3);
     this_thread::flags_timed_wait (0x3, 10);
+    this_thread::flags_wait_until (0x3, sysclock.now () + 10);
+    this_thread::flags_wait_until (0x3, sysclock.now () + 10, sysclock);
   }
 
   // ==========================================================================
@@ -565,6 +567,10 @@ test_cpp_api (void)
 
     tq1.timed_send (&msg_out, 1);
     tq1.timed_receive (&msg_in, 1);
+    tq1.send_until (&msg_out, sysclock.now () + 1);
+    tq1.send_until (&msg_out, sysclock.now () + 1, sysclock);
+    tq1.receive_until (&msg_in, sysclock.now () + 1);
+    tq1.receive_until (&msg_in, sysclock.now () + 1, sysclock);
 
     My_queue tq2{ "tq2", 7 };
 
@@ -641,6 +647,10 @@ test_cpp_api (void)
 
     sq1.timed_send (&msg_out, 1);
     sq1.timed_receive (&msg_in, 1);
+    sq1.send_until (&msg_out, sysclock.now () + 1);
+    sq1.send_until (&msg_out, sysclock.now () + 1, sysclock);
+    sq1.receive_until (&msg_in, sysclock.now () + 1);
+    sq1.receive_until (&msg_in, sysclock.now () + 1, sysclock);
 
     My_inclusive_queue sq2{ "sq2" };
 
@@ -747,6 +757,8 @@ test_cpp_api (void)
     tp1.free (blk);
 
     blk = tp1.timed_alloc (1);
+    blk = tp1.alloc_until (sysclock.now () + 1);
+    blk = tp1.alloc_until (sysclock.now () + 1, sysclock);
     tp1.free (blk);
 
     My_pool tp2{ "tp2", 7 };
@@ -822,6 +834,8 @@ test_cpp_api (void)
     sp1.free (blk);
 
     blk = sp1.timed_alloc (1);
+    blk = sp1.alloc_until (sysclock.now () + 1);
+    blk = sp1.alloc_until (sysclock.now () + 1, sysclock);
     sp1.free (blk);
 
     My_inclusive_pool sp2{ "sp2" };
@@ -978,6 +992,12 @@ test_cpp_api (void)
     mx1.timed_lock (10);
     mx1.unlock ();
 
+    mx1.lock_until (sysclock.now () + 10);
+    mx1.unlock ();
+
+    mx1.lock_until (sysclock.now () + 10, sysclock);
+    mx1.unlock ();
+
     mx1.name ();
 
     mx1.type ();
@@ -1114,6 +1134,12 @@ test_cpp_api (void)
 
     sp.post ();
     sp.timed_wait (1);
+
+    sp.post ();
+    sp.wait_until (sysclock.now () + 1);
+
+    sp.post ();
+    sp.wait_until (sysclock.now () + 1, sysclock);
 
     sp.post ();
     sp.timed_wait (0xFFFFFFFF);

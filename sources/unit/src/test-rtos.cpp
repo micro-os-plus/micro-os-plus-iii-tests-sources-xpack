@@ -1166,6 +1166,401 @@ namespace
   // pointer (3 or 7 bytes), and leave the last bytes free.
   alignas (void*) std::array<std::uint8_t, 256> storage_queue_area;
 
+  // Absolute timeouts: the `*_until()` functions wait until a deadline
+  // given as a time stamp of a clock.
+
+  using ab_queue = message_queue_inclusive<std::uintptr_t, 1>;
+
+  struct ab_args
+  {
+    semaphore* sem;
+    mutex* mtx;
+    condition_variable* cv;
+    lw_pool* pool;
+    ab_queue* queue;
+    event_flags* evf;
+    thread* thr;
+    // The block that the pool case frees.
+    std::uintptr_t* blk;
+    // 0 semaphore, 1 mutex, 2 condition variable, 3 pool, 4 queue send,
+    // 5 queue receive, 6 event flags, 7 thread flags, 8 rtclock offset.
+    int kind;
+    clock::duration_t delay;
+  };
+
+  // Does the action that satisfies the wait, after the delay.
+  void*
+  ab_func (void* args)
+  {
+    ab_args* p = static_cast<ab_args*> (args);
+    sysclock.sleep_for (p->delay);
+    std::uintptr_t msg = 0;
+    switch (p->kind)
+      {
+      case 0:
+        p->sem->post ();
+        break;
+      case 1:
+        p->mtx->unlock ();
+        break;
+      case 2:
+        p->cv->signal ();
+        break;
+      case 3:
+        p->pool->free (p->blk);
+        break;
+      case 4:
+        p->queue->try_receive (&msg);
+        break;
+      case 5:
+        p->queue->send (&msg);
+        break;
+      case 6:
+        p->evf->raise (0x1);
+        break;
+      case 7:
+        p->thr->flags_raise (0x1);
+        break;
+      case 8:
+        rtclock.offset (1000);
+        break;
+      default:
+        break;
+      }
+    return nullptr;
+  }
+
+  // The result of an allocation: a timeout if there is no block.
+  result_t
+  ab_result (const void* p)
+  {
+    if (p == nullptr)
+      {
+        return ETIMEDOUT;
+      }
+    return result::ok;
+  }
+
+  // The elapsed ticks must be in [min, max].
+  bool
+  ab_check (const char* name, const char* what, result_t res,
+            result_t expected, clock::timestamp_t start, clock::duration_t min,
+            clock::duration_t max)
+  {
+    clock::timestamp_t elapsed = sysclock.now () - start;
+    if (res != expected || elapsed < min || elapsed > max)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - %s returned %d after %u ticks, expected %d in %u..%u\n",
+                name, what, static_cast<int> (res),
+                static_cast<unsigned int> (elapsed),
+                static_cast<int> (expected), static_cast<unsigned int> (min),
+                static_cast<unsigned int> (max));
+        return false;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - %s ok\n", name, what);
+    return true;
+  }
+
+  int
+  test_absolute_timeouts (const char* name)
+  {
+    // The waiters are woken by a thread which runs while this one blocks.
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+
+    // Avoid a deadline that wraps, as `now () - 1` would at startup.
+    sysclock.sleep_for (3);
+
+    semaphore sem{ "sem-ab" };
+    mutex mtx{ "mtx-ab" };
+    condition_variable cv{ "cv-ab" };
+    lw_pool pool{ "mp-ab" };
+    ab_queue queue{ "mq-ab" };
+    event_flags evf{ "ev-ab" };
+    constexpr clock::duration_t span = 5;
+    std::uintptr_t msg = 7;
+    std::uintptr_t rmsg = 0;
+    flags::mask_t ofl = 0;
+    clock::timestamp_t start;
+
+    // ----- The deadline already passed, nothing available: no wait. -------
+    start = sysclock.now ();
+    if (!ab_check (name, "semaphore wait_until() in the past",
+                   sem.wait_until (start - 1), ETIMEDOUT, start, 0, 1))
+      return 1;
+
+    {
+      lw_pool full{ "mp-ab2" };
+      std::uintptr_t* blk = full.alloc ();
+      start = sysclock.now ();
+      void* p = full.alloc_until (start - 1);
+      if (!ab_check (name, "pool alloc_until() in the past", ab_result (p),
+                     ETIMEDOUT, start, 0, 1))
+        return 1;
+      full.free (blk);
+      // A block available: the deadline in the past does not matter.
+      start = sysclock.now ();
+      blk = static_cast<std::uintptr_t*> (full.alloc_until (start - 1));
+      if (blk == nullptr)
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - pool alloc_until() with a free block failed\n", name);
+          return 1;
+        }
+      full.free (blk);
+    }
+
+    start = sysclock.now ();
+    if (!ab_check (name, "queue receive_until() in the past",
+                   queue.receive_until (&rmsg, start - 1), ETIMEDOUT, start, 0,
+                   1))
+      return 1;
+    if (queue.try_send (&msg) != result::ok)
+      return 1;
+    start = sysclock.now ();
+    if (!ab_check (name, "queue send_until() full, in the past",
+                   queue.send_until (&msg, start - 1), ETIMEDOUT, start, 0, 1))
+      return 1;
+    if (!ab_check (name, "queue receive_until() with a message",
+                   queue.receive_until (&rmsg, sysclock.now () - 1),
+                   result::ok, start, 0, 1))
+      return 1;
+    start = sysclock.now ();
+    if (!ab_check (name, "queue send_until() with space",
+                   queue.send_until (&msg, start - 1), result::ok, start, 0,
+                   1))
+      return 1;
+    queue.try_receive (&rmsg);
+
+    start = sysclock.now ();
+    if (!ab_check (name, "event flags wait_until() in the past",
+                   evf.wait_until (0x1, start - 1, &ofl), ETIMEDOUT, start, 0,
+                   1))
+      return 1;
+    evf.raise (0x1);
+    start = sysclock.now ();
+    if (!ab_check (name, "event flags wait_until() with the flag raised",
+                   evf.wait_until (0x1, start - 1, &ofl), result::ok, start, 0,
+                   1))
+      return 1;
+
+    start = sysclock.now ();
+    if (!ab_check (name, "thread flags wait_until() in the past",
+                   this_thread::flags_wait_until (0x1, start - 1), ETIMEDOUT,
+                   start, 0, 1))
+      return 1;
+
+    sem.post ();
+    start = sysclock.now ();
+    if (!ab_check (name, "semaphore wait_until() with a token, in the past",
+                   sem.wait_until (start - 1), result::ok, start, 0, 1))
+      return 1;
+
+    // ----- The deadline is reached. ----------------------------------------
+    start = sysclock.now ();
+    if (!ab_check (name, "semaphore wait_until() timeout",
+                   sem.wait_until (start + span), ETIMEDOUT, start, span,
+                   span + 1))
+      return 1;
+    start = sysclock.now ();
+    if (!ab_check (name, "semaphore wait_until() on sysclock timeout",
+                   sem.wait_until (start + span, sysclock), ETIMEDOUT, start,
+                   span, span + 1))
+      return 1;
+    start = sysclock.now ();
+    if (!ab_check (name, "queue receive_until() timeout",
+                   queue.receive_until (&rmsg, start + span), ETIMEDOUT, start,
+                   span, span + 1))
+      return 1;
+    start = sysclock.now ();
+    if (!ab_check (name, "event flags wait_until() timeout",
+                   evf.wait_until (0x1, start + span, &ofl), ETIMEDOUT, start,
+                   span, span + 1))
+      return 1;
+    start = sysclock.now ();
+    if (!ab_check (name, "thread flags wait_until() timeout",
+                   this_thread::flags_wait_until (0x1, start + span),
+                   ETIMEDOUT, start, span, span + 1))
+      return 1;
+    start = sysclock.now ();
+    {
+      lw_pool full{ "mp-ab3" };
+      std::uintptr_t* blk = full.alloc ();
+      void* p = full.alloc_until (start + span);
+      if (!ab_check (name, "pool alloc_until() timeout", ab_result (p),
+                     ETIMEDOUT, start, span, span + 1))
+        return 1;
+      full.free (blk);
+    }
+    // Condition variable and mutex: the timeout re-locks the mutex.
+    mtx.lock ();
+    start = sysclock.now ();
+    if (!ab_check (name, "condition variable wait_until() timeout",
+                   cv.wait_until (mtx, start + span), ETIMEDOUT, start, span,
+                   span + 1))
+      return 1;
+    mtx.unlock ();
+
+    // ----- The wait is satisfied before the deadline. ----------------------
+    constexpr clock::duration_t delay = 2;
+    ab_args a{
+      &sem,    &mtx, &cv,  &pool, &queue, &evf, &this_thread::thread (),
+      nullptr, 0,    delay
+    };
+    constexpr int kinds = 8;
+    for (int k = 0; k < kinds; ++k)
+      {
+        a.kind = k;
+        sem.try_wait ();
+        evf.clear (0x1);
+        this_thread::flags_clear (0x1);
+        if (k == 1)
+          {
+            // The mutex has its own case, below.
+            continue;
+          }
+        a.blk = nullptr;
+        if (k == 3)
+          {
+            a.blk = pool.try_alloc ();
+          }
+        if (k == 4)
+          {
+            queue.try_send (&msg);
+          }
+        thread th{ "th-ab", ab_func, &a, attr };
+        start = sysclock.now ();
+        clock::timestamp_t deadline = start + 10 * span;
+        result_t res = ENOTRECOVERABLE;
+        const char* what = "";
+        switch (k)
+          {
+          case 0:
+            what = "semaphore wait_until() satisfied";
+            res = sem.wait_until (deadline);
+            break;
+          case 2:
+            what = "condition variable wait_until() signalled";
+            mtx.lock ();
+            res = cv.wait_until (mtx, deadline);
+            mtx.unlock ();
+            break;
+          case 3:
+            what = "pool alloc_until() satisfied";
+            {
+              void* p = pool.alloc_until (deadline);
+              res = ab_result (p);
+              if (p != nullptr)
+                {
+                  pool.free (static_cast<std::uintptr_t*> (p));
+                }
+            }
+            break;
+          case 4:
+            what = "queue send_until() satisfied";
+            res = queue.send_until (&msg, deadline);
+            break;
+          case 5:
+            what = "queue receive_until() satisfied";
+            res = queue.receive_until (&rmsg, deadline);
+            break;
+          case 6:
+            what = "event flags wait_until() satisfied";
+            res = evf.wait_until (0x1, deadline, &ofl);
+            break;
+          case 7:
+            what = "thread flags wait_until() satisfied";
+            res = this_thread::flags_wait_until (0x1, deadline);
+            break;
+          default:
+            break;
+          }
+        th.join ();
+        if (!ab_check (name, what, res, result::ok, start, delay, delay + 1))
+          return 1;
+        // Drain the objects for the next case.
+        queue.try_receive (&rmsg);
+      }
+
+    // ----- A mutex held by another thread. ---------------------------------
+    {
+      // Takes the mutex, and keeps it until the gate is posted or, without
+      // a gate, for two ticks.
+      struct locker
+      {
+        mutex* m;
+        semaphore* gate;
+        static void*
+        func (void* args)
+        {
+          locker* l = static_cast<locker*> (args);
+          l->m->lock ();
+          if (l->gate != nullptr)
+            {
+              l->gate->wait ();
+            }
+          else
+            {
+              sysclock.sleep_for (2);
+            }
+          l->m->unlock ();
+          return nullptr;
+        }
+      };
+      locker l1{ &mtx, nullptr };
+      thread th{ "th-ab-mtx", locker::func, &l1, attr };
+      // Let the thread take the mutex.
+      sysclock.sleep_for (1);
+      start = sysclock.now ();
+      result_t res = mtx.lock_until (start + 10 * span);
+      if (res == result::ok)
+        {
+          mtx.unlock ();
+        }
+      th.join ();
+      if (!ab_check (name, "mutex lock_until() satisfied", res, result::ok,
+                     start, 0, 3))
+        return 1;
+
+      // The mutex stays locked until the gate is posted, so that the
+      // check does not depend on the timing.
+      semaphore gate{ "sem-ab-gate" };
+      locker l2{ &mtx, &gate };
+      thread th2{ "th-ab-mtx2", locker::func, &l2, attr };
+      sysclock.sleep_for (1);
+      start = sysclock.now ();
+      res = mtx.lock_until (start);
+      if (res == result::ok)
+        {
+          mtx.unlock ();
+        }
+      gate.post ();
+      th2.join ();
+      if (!ab_check (name, "mutex lock_until() in the past, held", res,
+                     ETIMEDOUT, start, 0, 1))
+        return 1;
+    }
+
+    // ----- An adjustable clock: an offset change moves the deadline. -------
+    {
+      ab_args b{ &sem, &mtx,    &cv,     &pool, &queue,
+                 &evf, nullptr, nullptr, 8,     delay };
+      thread th{ "th-ab-rtc", ab_func, &b, attr };
+      start = sysclock.now ();
+      // The deadline is far away, until the offset is changed.
+      result_t res = sem.wait_until (rtclock.now () + 500, rtclock);
+      th.join ();
+      rtclock.offset (0);
+      if (!ab_check (name, "wait_until() on rtclock, offset moves it", res,
+                     ETIMEDOUT, start, delay, delay + 2))
+        return 1;
+    }
+
+    return 0;
+  }
+
   int
   test_storage_alignment (const char* name)
   {
@@ -5042,6 +5437,11 @@ test_unit_rtos (void)
   }
 
   if (test_handoff (test_name) != 0)
+    {
+      return 1;
+    }
+
+  if (test_absolute_timeouts (test_name) != 0)
     {
       return 1;
     }

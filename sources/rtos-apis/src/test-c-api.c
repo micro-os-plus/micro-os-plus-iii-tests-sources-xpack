@@ -347,6 +347,10 @@ test_c_api (void)
 
     os_thread_flags_raise (os_this_thread (), 0x3, NULL);
     os_this_thread_flags_timed_wait (0x3, 10, NULL, os_flags_mode_all);
+
+    os_thread_flags_raise (os_this_thread (), 0x3, NULL);
+    os_this_thread_flags_wait_until (0x3, os_sysclock_now () + 10, NULL, NULL,
+                                     os_flags_mode_all);
   }
 
   // ==========================================================================
@@ -423,6 +427,9 @@ test_c_api (void)
     os_mutex_unlock (&mx1);
 
     os_mutex_timed_lock (&mx1, 1);
+    os_mutex_unlock (&mx1);
+
+    os_mutex_lock_until (&mx1, os_sysclock_now () + 1, NULL);
     os_mutex_unlock (&mx1);
 
     name = os_mutex_get_name (&mx1);
@@ -519,6 +526,9 @@ test_c_api (void)
     os_semaphore_post (&sp1);
     os_semaphore_timed_wait (&sp1, 1);
 
+    os_semaphore_post (&sp1);
+    os_semaphore_wait_until (&sp1, os_sysclock_now () + 1, NULL);
+
     os_semaphore_get_value (&sp1);
 
     os_semaphore_get_initial_value (&sp1);
@@ -597,6 +607,10 @@ test_c_api (void)
     blk = (my_blk_t*)os_mempool_timed_alloc (&p1, 1);
     os_mempool_free (&p1, blk);
 
+    blk = (my_blk_t*)os_mempool_alloc_until (&p1, os_sysclock_now () + 1,
+                                             NULL);
+    os_mempool_free (&p1, blk);
+
     os_mempool_destruct (&p1);
   }
 
@@ -654,6 +668,8 @@ test_c_api (void)
     os_mqueue_send (&q1, &msg_out, sizeof (msg_out), 0);
     os_mqueue_try_send (&q1, &msg_out, sizeof (msg_out), 0);
     os_mqueue_timed_send (&q1, &msg_out, 1, sizeof (msg_out), 0);
+    os_mqueue_send_until (&q1, &msg_out, sizeof (msg_out),
+                          os_sysclock_now () + 1, NULL, 0);
 
     msg_in.i = 0;
     os_mqueue_receive (&q1, &msg_in, sizeof (msg_in), NULL);
@@ -665,6 +681,8 @@ test_c_api (void)
 
     msg_in.i = 0;
     os_mqueue_timed_receive (&q1, &msg_in, sizeof (msg_in), 1, NULL);
+    os_mqueue_receive_until (&q1, &msg_in, sizeof (msg_in),
+                             os_sysclock_now () + 1, NULL, NULL);
     assert (msg_in.i = 1);
 
 #pragma GCC diagnostic push
@@ -757,6 +775,10 @@ test_c_api (void)
 
     os_evflags_raise (&ev1, 0x1, NULL);
     os_evflags_timed_wait (&ev1, 0x1, 1, NULL,
+                           os_flags_mode_all | os_flags_mode_clear);
+
+    os_evflags_raise (&ev1, 0x1, NULL);
+    os_evflags_wait_until (&ev1, 0x1, os_sysclock_now () + 1, NULL, NULL,
                            os_flags_mode_all | os_flags_mode_clear);
 
     os_evflags_get (&ev1, 0x1, os_flags_mode_clear);
