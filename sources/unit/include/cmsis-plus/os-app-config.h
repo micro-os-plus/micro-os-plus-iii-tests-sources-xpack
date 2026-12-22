@@ -18,6 +18,8 @@
 
 #define OS_INTEGER_SYSTICK_FREQUENCY_HZ (1000)
 
+#define OS_INCLUDE_POSIX_LAYER
+
 // Cortex-M.
 #if defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M')
 

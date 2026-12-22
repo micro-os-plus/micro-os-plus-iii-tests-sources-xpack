@@ -29,6 +29,9 @@ extern "C"
   int
   test_unit_posix_io (void);
 
+  int
+  test_unit_posix_layer (void);
+
 #if defined(__cplusplus)
 }
 #endif
