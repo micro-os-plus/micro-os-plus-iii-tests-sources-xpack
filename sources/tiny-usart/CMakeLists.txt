@@ -1,6 +1,6 @@
 # -----------------------------------------------------------------------------
 # DO NOT EDIT! Automatically generated from template file:
-# sources/usart/xcdl-test.jsonc
+# sources/tiny-usart/xcdl-test.jsonc
 #
 # This file is part of the µOS++ project (https://micro-os-plus.github.io/).
 # Copyright (c) 2021-2026 Liviu Ionescu. All rights reserved.
@@ -15,17 +15,17 @@
 
 # This file is intended to be used by applications via:
 #
-# `add_subdirectory("sources/usart")`
+# `add_subdirectory("sources/tiny-usart")`
 #
 # This creates libraries that can be linked to a target with:
 #
 # ~~~
-# target_link_libraries(your-target PUBLIC test::usart)
+# target_link_libraries(your-target PUBLIC test::tiny-usart)
 # ~~~
 
 # -----------------------------------------------------------------------------
 
-message (VERBOSE "Processing 'sources/usart/'...")
+message (VERBOSE "Processing 'sources/tiny-usart/'...")
 
 # -----------------------------------------------------------------------------
 
@@ -65,37 +65,41 @@ endif ()
 
 # The public part: the definitions also needed by the consumers, and the
 # public parts of the dependencies.
-add_library (test-usart-public-interface INTERFACE EXCLUDE_FROM_ALL)
+add_library (test-tiny-usart-public-interface INTERFACE EXCLUDE_FROM_ALL)
 
-target_include_directories (test-usart-public-interface INTERFACE "include")
+target_include_directories (
+  test-tiny-usart-public-interface INTERFACE "include"
+)
 
 target_link_libraries (
-  test-usart-public-interface
+  test-tiny-usart-public-interface
   INTERFACE "micro-os-plus-iii-rtos-public-interface"
 )
 
 # The private part: the sources, and the definitions used only to compile
 # them.
-add_library (test-usart-private-interface INTERFACE EXCLUDE_FROM_ALL)
+add_library (test-tiny-usart-private-interface INTERFACE EXCLUDE_FROM_ALL)
 
-target_sources (test-usart-private-interface INTERFACE "src/main.cpp")
+target_sources (test-tiny-usart-private-interface INTERFACE "src/main.cpp")
 
 # The full interface library: the public and the private parts, and the full
 # interface libraries of the dependencies; the sources are compiled by each
 # consumer.
-add_library (test-usart-interface INTERFACE EXCLUDE_FROM_ALL)
+add_library (test-tiny-usart-interface INTERFACE EXCLUDE_FROM_ALL)
 
 target_link_libraries (
-  test-usart-interface INTERFACE test-usart-public-interface
-                                 test-usart-private-interface
+  test-tiny-usart-interface INTERFACE test-tiny-usart-public-interface
+                                      test-tiny-usart-private-interface
 )
 
-target_link_libraries (test-usart-interface INTERFACE "micro-os-plus::iii-rtos")
+target_link_libraries (
+  test-tiny-usart-interface INTERFACE "micro-os-plus::iii-rtos"
+)
 
 if (COMMAND xpack_display_target_lists)
-  xpack_display_target_lists (test-usart-public-interface)
-  xpack_display_target_lists (test-usart-private-interface)
-  xpack_display_target_lists (test-usart-interface)
+  xpack_display_target_lists (test-tiny-usart-public-interface)
+  xpack_display_target_lists (test-tiny-usart-private-interface)
+  xpack_display_target_lists (test-tiny-usart-interface)
 endif ()
 
 # -----------------------------------------------------------------------------
@@ -110,7 +114,7 @@ endif ()
 # read-only; properties must be set on the underlying target, not on the alias
 # itself.
 # https://cmake.org/cmake/help/v3.20/command/add_library.html#alias-libraries
-add_library (test::usart ALIAS test-usart-interface)
-message (VERBOSE "> test::usart -> test-usart-interface")
+add_library (test::tiny-usart ALIAS test-tiny-usart-interface)
+message (VERBOSE "> test::tiny-usart -> test-tiny-usart-interface")
 
 # -----------------------------------------------------------------------------

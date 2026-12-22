@@ -18,7 +18,7 @@
 #include <cstring>
 
 // The USART is defined in the platform.
-#include "test-usart.h"
+#include "test-tiny-usart.h"
 
 // ----------------------------------------------------------------------------
 

@@ -5,8 +5,8 @@
   "copyright": "Copyright (c) 2026 Liviu Ionescu. All rights reserved.",
   "cdlComponents": [
     {
-      "id": "test.usart",
-      "display": "USART Test",
+      "id": "test.tiny-usart",
+      "display": "Tiny USART Test",
       "description": "The source code for a test that sends text through a USART driver",
       "publicIncludeFolders": [
         "include"
