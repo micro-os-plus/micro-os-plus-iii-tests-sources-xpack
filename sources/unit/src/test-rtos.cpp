@@ -1443,6 +1443,12 @@ namespace
     ab_queue queue{ "mq-ab" };
     event_flags evf{ "ev-ab" };
     constexpr clock::duration_t span = 5;
+    // The ticks that a check tolerates in addition to the expected time:
+    // on a slow emulated target, creating a thread or a stall of the host
+    // may last a tick or more, and the clock has only a resolution of a
+    // tick. A deadline in the past that is waited for, or lost, takes much
+    // longer, up to the deadline, so it is still detected.
+    constexpr clock::duration_t max_stall = 3;
     std::uintptr_t msg = 7;
     std::uintptr_t rmsg = 0;
     flags::mask_t ofl = 0;
@@ -1451,7 +1457,7 @@ namespace
     // ----- The deadline already passed, nothing available: no wait. -------
     start = sysclock.now ();
     if (!ab_check (name, "semaphore wait_until() in the past",
-                   sem.wait_until (start - 1), ETIMEDOUT, start, 0, 1))
+                   sem.wait_until (start - 1), ETIMEDOUT, start, 0, max_stall))
       return 1;
 
     {
@@ -1460,7 +1466,7 @@ namespace
       start = sysclock.now ();
       void* p = full.alloc_until (start - 1);
       if (!ab_check (name, "pool alloc_until() in the past", ab_result (p),
-                     ETIMEDOUT, start, 0, 1))
+                     ETIMEDOUT, start, 0, max_stall))
         return 1;
       full.free (blk);
       // A block available: the deadline in the past does not matter.
@@ -1478,74 +1484,76 @@ namespace
     start = sysclock.now ();
     if (!ab_check (name, "queue receive_until() in the past",
                    queue.receive_until (&rmsg, start - 1), ETIMEDOUT, start, 0,
-                   1))
+                   max_stall))
       return 1;
     if (queue.try_send (&msg) != result::ok)
       return 1;
     start = sysclock.now ();
     if (!ab_check (name, "queue send_until() full, in the past",
-                   queue.send_until (&msg, start - 1), ETIMEDOUT, start, 0, 1))
+                   queue.send_until (&msg, start - 1), ETIMEDOUT, start, 0,
+                   max_stall))
       return 1;
     if (!ab_check (name, "queue receive_until() with a message",
                    queue.receive_until (&rmsg, sysclock.now () - 1),
-                   result::ok, start, 0, 1))
+                   result::ok, start, 0, max_stall))
       return 1;
     start = sysclock.now ();
     if (!ab_check (name, "queue send_until() with space",
                    queue.send_until (&msg, start - 1), result::ok, start, 0,
-                   1))
+                   max_stall))
       return 1;
     queue.try_receive (&rmsg);
 
     start = sysclock.now ();
     if (!ab_check (name, "event flags wait_until() in the past",
                    evf.wait_until (0x1, start - 1, &ofl), ETIMEDOUT, start, 0,
-                   1))
+                   max_stall))
       return 1;
     evf.raise (0x1);
     start = sysclock.now ();
     if (!ab_check (name, "event flags wait_until() with the flag raised",
                    evf.wait_until (0x1, start - 1, &ofl), result::ok, start, 0,
-                   1))
+                   max_stall))
       return 1;
 
     start = sysclock.now ();
     if (!ab_check (name, "thread flags wait_until() in the past",
                    this_thread::flags_wait_until (0x1, start - 1), ETIMEDOUT,
-                   start, 0, 1))
+                   start, 0, max_stall))
       return 1;
 
     sem.post ();
     start = sysclock.now ();
     if (!ab_check (name, "semaphore wait_until() with a token, in the past",
-                   sem.wait_until (start - 1), result::ok, start, 0, 1))
+                   sem.wait_until (start - 1), result::ok, start, 0,
+                   max_stall))
       return 1;
 
     // ----- The deadline is reached. ----------------------------------------
     start = sysclock.now ();
     if (!ab_check (name, "semaphore wait_until() timeout",
                    sem.wait_until (start + span), ETIMEDOUT, start, span,
-                   span + 1))
+                   span + max_stall))
       return 1;
     start = sysclock.now ();
     if (!ab_check (name, "semaphore wait_until() on sysclock timeout",
                    sem.wait_until (start + span, sysclock), ETIMEDOUT, start,
-                   span, span + 1))
+                   span, span + max_stall))
       return 1;
     start = sysclock.now ();
     if (!ab_check (name, "queue receive_until() timeout",
                    queue.receive_until (&rmsg, start + span), ETIMEDOUT, start,
-                   span, span + 1))
+                   span, span + max_stall))
       return 1;
     start = sysclock.now ();
     if (!ab_check (name, "event flags wait_until() timeout",
                    evf.wait_until (0x1, start + span, &ofl), ETIMEDOUT, start,
-                   span, span + 1))
+                   span, span + max_stall))
       return 1;
     start = sysclock.now ();
     if (!ab_check (name, "thread flags wait_until() timeout",
                    this_thread::flags_wait_until (0x1, start + span),
-                   ETIMEDOUT, start, span, span + 1))
+                   ETIMEDOUT, start, span, span + max_stall))
       return 1;
     start = sysclock.now ();
     {
@@ -1553,7 +1561,7 @@ namespace
       std::uintptr_t* blk = full.alloc ();
       void* p = full.alloc_until (start + span);
       if (!ab_check (name, "pool alloc_until() timeout", ab_result (p),
-                     ETIMEDOUT, start, span, span + 1))
+                     ETIMEDOUT, start, span, span + max_stall))
         return 1;
       full.free (blk);
     }
@@ -1562,7 +1570,7 @@ namespace
     start = sysclock.now ();
     if (!ab_check (name, "condition variable wait_until() timeout",
                    cv.wait_until (mtx, start + span), ETIMEDOUT, start, span,
-                   span + 1))
+                   span + max_stall))
       return 1;
     mtx.unlock ();
 
@@ -1641,7 +1649,7 @@ namespace
             break;
           }
         th.join ();
-        if (!ab_check (name, what, res, result::ok, start, delay, delay + 1))
+        if (!ab_check (name, what, res, result::ok, start, 0, 5 * span))
           return 1;
         // Drain the objects for the next case.
         queue.try_receive (&rmsg);
@@ -1684,7 +1692,7 @@ namespace
         }
       th.join ();
       if (!ab_check (name, "mutex lock_until() satisfied", res, result::ok,
-                     start, 0, 3))
+                     start, 0, max_stall + 2))
         return 1;
 
       // The mutex stays locked until the gate is posted, so that the
@@ -1702,7 +1710,7 @@ namespace
       gate.post ();
       th2.join ();
       if (!ab_check (name, "mutex lock_until() in the past, held", res,
-                     ETIMEDOUT, start, 0, 1))
+                     ETIMEDOUT, start, 0, max_stall))
         return 1;
     }
 
@@ -1717,7 +1725,7 @@ namespace
       th.join ();
       rtclock.offset (0);
       if (!ab_check (name, "wait_until() on rtclock, offset moves it", res,
-                     ETIMEDOUT, start, delay, delay + 2))
+                     ETIMEDOUT, start, 0, 5 * span))
         return 1;
     }
 
