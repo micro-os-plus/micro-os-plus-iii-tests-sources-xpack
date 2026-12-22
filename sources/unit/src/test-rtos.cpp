@@ -1039,6 +1039,169 @@ namespace
 
   // --------------------------------------------------------------------------
 
+  // A mutex created with mx_interruptible false ignores interrupt(), as
+  // pthread_mutex_lock(), pthread_mutex_timedlock(), and
+  // pthread_mutex_clocklock() must never return EINTR.
+
+  void*
+  um_interrupt_func (void* args)
+  {
+    sysclock.sleep_for (pi_timeout / 2);
+    static_cast<thread*> (args)->interrupt ();
+    return nullptr;
+  }
+
+  bool
+  um_check (const char* name, const char* what, result_t expected,
+            result_t res, clock::timestamp_t begin,
+            clock::duration_t min_elapsed)
+  {
+    clock::duration_t elapsed
+        = static_cast<clock::duration_t> (sysclock.now () - begin);
+    thread& crt = this_thread::thread ();
+    bool still_set = crt.interrupted ();
+    crt.interrupt (false);
+    if (res != expected || elapsed < min_elapsed || !still_set)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - uninterruptible mutex %s returned %d after %u ticks, "
+                "flag %d\n",
+                name, what, static_cast<int> (res),
+                static_cast<unsigned int> (elapsed),
+                static_cast<int> (still_set));
+        return false;
+      }
+    return true;
+  }
+
+  int
+  test_uninterruptible_mutex (const char* name)
+  {
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("\n%s - Uninterruptible mutex\n", name);
+
+    thread& crt = this_thread::thread ();
+    clock::timestamp_t begin;
+    result_t res;
+
+    mutex::attributes attr;
+    attr.mx_interruptible = false;
+    mutex mx{ "mx-um", attr };
+
+    // A pending interrupt does not affect a free mutex.
+    {
+      crt.interrupt ();
+      begin = sysclock.now ();
+      res = mx.lock ();
+      mx.unlock ();
+      if (!um_check (name, "lock() of a free mutex", result::ok, res, begin,
+                     0))
+        {
+          return 1;
+        }
+
+      crt.interrupt ();
+      begin = sysclock.now ();
+      res = mx.timed_lock (pi_timeout);
+      mx.unlock ();
+      if (!um_check (name, "timed_lock() of a free mutex", result::ok, res,
+                     begin, 0))
+        {
+          return 1;
+        }
+
+      crt.interrupt ();
+      begin = sysclock.now ();
+      res = mx.lock_until (sysclock.now () + pi_timeout);
+      mx.unlock ();
+      if (!um_check (name, "lock_until() of a free mutex", result::ok, res,
+                     begin, 0))
+        {
+          return 1;
+        }
+    }
+
+    // A pending interrupt does not end the waits for a locked mutex; the
+    // owner holds it for 2 * pi_timeout.
+    {
+      thread th{ "th-um-owner", pi_mutex_owner_func, &mx };
+      // Let the owner lock it.
+      sysclock.sleep_for (1);
+
+      crt.interrupt ();
+      begin = sysclock.now ();
+      res = mx.timed_lock (pi_timeout / 2);
+      if (!um_check (name, "timed_lock()", ETIMEDOUT, res, begin,
+                     pi_timeout / 2 - 1))
+        {
+          return 1;
+        }
+
+      crt.interrupt ();
+      begin = sysclock.now ();
+      res = mx.lock_until (sysclock.now () + pi_timeout / 2);
+      if (!um_check (name, "lock_until()", ETIMEDOUT, res, begin,
+                     pi_timeout / 2 - 1))
+        {
+          return 1;
+        }
+
+      crt.interrupt ();
+      begin = sysclock.now ();
+      res = mx.lock ();
+      mx.unlock ();
+      // The owner still holds it for about pi_timeout ticks.
+      if (!um_check (name, "lock() with a pending interrupt", result::ok, res,
+                     begin, pi_timeout / 2))
+        {
+          return 1;
+        }
+      th.join ();
+    }
+
+    // An interrupt() while waiting does not end the wait either.
+    {
+      thread th{ "th-um-owner", pi_mutex_owner_func, &mx };
+      sysclock.sleep_for (1);
+      thread ti{ "th-um-interrupt", um_interrupt_func, &crt };
+
+      begin = sysclock.now ();
+      res = mx.lock ();
+      mx.unlock ();
+      // The interrupt arrives after pi_timeout / 2 ticks, the owner
+      // releases the mutex after about 2 * pi_timeout - 1.
+      if (!um_check (name, "lock() interrupted while waiting", result::ok, res,
+                     begin, pi_timeout))
+        {
+          return 1;
+        }
+      ti.join ();
+      th.join ();
+    }
+
+    // The default mutex still returns EINTR.
+    {
+      mutex dmx{ "mx-um-default" };
+      thread th{ "th-um-owner", pi_mutex_owner_func, &dmx };
+      sysclock.sleep_for (1);
+
+      crt.interrupt ();
+      begin = sysclock.now ();
+      res = dmx.lock ();
+      if (!pi_check (name, "default mutex lock()", res, begin))
+        {
+          return 1;
+        }
+      th.join ();
+    }
+
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - uninterruptible mutex ok\n", name);
+    return 0;
+  }
+
+  // --------------------------------------------------------------------------
+
   // Timer callback counter for the timers tests.
   uint32_t volatile tm_count;
 
@@ -6093,6 +6256,11 @@ test_unit_rtos (void)
 #endif
 
   // ==========================================================================
+
+  if (test_uninterruptible_mutex (test_name) != 0)
+    {
+      return 1;
+    }
 
   if (test_pending_interrupt (test_name) != 0)
     {
