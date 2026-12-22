@@ -4231,6 +4231,45 @@ namespace
     return ret;
   }
 
+  // prio_ceiling (prio, old) does not adhere to the protect protocol: the
+  // caller may have a priority higher than the present ceiling, and the
+  // function never returns EINTR (#15 of the POSIX compatibility review).
+  int
+  pi_test_ceiling (const char* name)
+  {
+    thread& crt = this_thread::thread ();
+    thread::priority_t prio = crt.priority ();
+    int ret = 0;
+
+    mutex::attributes attr;
+    attr.mx_protocol = mutex::protocol::protect;
+    attr.mx_priority_ceiling = thread::priority::low;
+    mutex m1{ "pi-m1", attr };
+
+    // This thread has a priority higher than the ceiling.
+    thread::priority_t old_ceiling = thread::priority::none;
+    result_t res = m1.prio_ceiling (thread::priority::high, &old_ceiling);
+    ret |= pi_check_result (name, "prio_ceiling() above the ceiling", res,
+                            result::ok);
+    ret |= pi_check_value (name, "prio_ceiling() old value", old_ceiling,
+                           thread::priority::low);
+    ret |= pi_check_value (name, "prio_ceiling() new value",
+                           m1.prio_ceiling (), thread::priority::high);
+    ret |= pi_check (name, "prio_ceiling() priority", crt, prio);
+
+    // A pending interrupt does not end the function.
+    crt.interrupt ();
+    res = m1.prio_ceiling (thread::priority::realtime, &old_ceiling);
+    bool still_set = crt.interrupted ();
+    crt.interrupt (false);
+    ret |= pi_check_result (name, "prio_ceiling() interrupted", res,
+                            result::ok);
+    ret |= pi_check_value (name, "prio_ceiling() interrupted old value",
+                           old_ceiling, thread::priority::high);
+    ret |= pi_check_value (name, "prio_ceiling() flag", still_set ? 1 : 0, 1);
+    return ret;
+  }
+
   // Only a thread which blocks gives its priority to the owner.
   int
   pi_test_try_lock (const char* name)
@@ -4341,9 +4380,10 @@ namespace
     printf ("\n%s - Priority inheritance\n", name);
 
     int (*const tests[]) (const char*)
-        = { pi_test_order,    pi_test_chain,     pi_test_chain_broken,
-            pi_test_deadlock, pi_test_priority,  pi_test_assigned,
-            pi_test_try_lock, pi_test_new_owner, pi_test_reset };
+        = { pi_test_order,    pi_test_chain,    pi_test_chain_broken,
+            pi_test_deadlock, pi_test_priority, pi_test_assigned,
+            pi_test_ceiling,  pi_test_try_lock, pi_test_new_owner,
+            pi_test_reset };
     // Run all of them, to report all the failures.
     int ret = 0;
     for (auto test : tests)
