@@ -4373,6 +4373,108 @@ namespace
     return ret;
   }
 
+  // A thread may end before the threads that it created, which then continue
+  // without a parent (#16 of the POSIX compatibility review).
+
+  struct or_args
+  {
+    semaphore* created;
+    semaphore* gate;
+    semaphore* go; // Posted to let the parent end.
+    thread* child; // Constructed by the parent, in this storage.
+  };
+
+  void*
+  or_child_func (void* args)
+  {
+    static_cast<semaphore*> (args)->wait ();
+    return nullptr;
+  }
+
+  void*
+  or_parent_func (void* args)
+  {
+    or_args* a = static_cast<or_args*> (args);
+    new (a->child) thread{ "th-or-child", or_child_func, a->gate };
+    a->created->post ();
+    // Wait to be let go, or to be killed.
+    a->go->wait ();
+    return nullptr;
+  }
+
+  bool
+  or_is_in (thread::threads_list& list, const thread* th)
+  {
+    for (auto&& t : list)
+      {
+        if (&t == th)
+          {
+            return true;
+          }
+      }
+    return false;
+  }
+
+  int
+  or_test (const char* name, bool end)
+  {
+    alignas (thread) std::byte storage[sizeof (thread)];
+    thread* child = static_cast<thread*> (static_cast<void*> (storage));
+    semaphore created{ "sem-or-created" };
+    semaphore gate{ "sem-or-gate" };
+    semaphore go{ "sem-or-go" };
+    or_args a{ &created, &gate, &go, child };
+    int ret = 0;
+
+    {
+      thread parent{ "th-or-parent", or_parent_func, &a };
+      created.wait ();
+      ret |= pi_check_value (
+          name, "child linked to the parent",
+          or_is_in (scheduler::children_threads (&parent), child) ? 1 : 0, 1);
+      if (end)
+        {
+          go.post ();
+          parent.join ();
+        }
+      else
+        {
+          parent.kill ();
+        }
+      ret |= pi_check_value (
+          name, "child removed from the parent",
+          or_is_in (scheduler::children_threads (&parent), child) ? 1 : 0, 0);
+      ret |= pi_check_value (
+          name, "child in the top list",
+          or_is_in (scheduler::children_threads (nullptr), child) ? 1 : 0, 1);
+      // The parent object is destroyed here, before the child ends.
+    }
+
+    gate.post ();
+    child->join ();
+    ret |= pi_check_value (name, "child ended after the parent",
+                           child->state () == thread::state::destroyed ? 1 : 0,
+                           1);
+    child->~thread ();
+    return ret;
+  }
+
+  int
+  test_orphan_threads (const char* name)
+  {
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("\n%s - Threads that end before their children\n", name);
+
+    int ret = or_test (name, true);
+    ret |= or_test (name, false);
+    if (ret == 0)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - threads that end before their children ok\n", name);
+      }
+    return ret;
+  }
+
   int
   test_priority_inheritance (const char* name)
   {
@@ -6473,6 +6575,11 @@ test_unit_rtos (void)
   // ==========================================================================
 
   if (test_priority_inheritance (test_name) != 0)
+    {
+      return 1;
+    }
+
+  if (test_orphan_threads (test_name) != 0)
     {
       return 1;
     }
