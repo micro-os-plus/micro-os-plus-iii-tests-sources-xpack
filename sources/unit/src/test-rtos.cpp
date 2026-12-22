@@ -5933,6 +5933,81 @@ test_unit_rtos (void)
   }
 
   {
+    // Periodic timer with a first expiration different from the interval.
+    timer tm{ "tm-first", tm_count_func, nullptr,
+              timer::periodic_initializer };
+    tm_count = 0;
+    sysclock.sleep_for (1); // Sync
+    tm.start (8, 3);
+    sysclock.sleep_for (5);
+    uint32_t count_before = tm_count;
+    sysclock.sleep_for (5);
+    uint32_t count_first = tm_count;
+    sysclock.sleep_for (8);
+    uint32_t count_later = tm_count;
+    result_t res = tm.stop ();
+    // Nothing before the first expiration (a plain period of 3 would have
+    // fired), then the first one, then every 3 ticks.
+    if (count_before != 0 || count_first < 1 || count_first > 2
+        || count_later < 3 || res != result::ok)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - timer start (8, 3) called %u, %u, and %u times, stop() "
+                "returned %d\n",
+                test_name, static_cast<unsigned int> (count_before),
+                static_cast<unsigned int> (count_first),
+                static_cast<unsigned int> (count_later),
+                static_cast<int> (res));
+        return 1;
+      }
+
+    // A zero interval: a single expiration, then completed, and the same
+    // timer can be started again.
+    tm_count = 0;
+    sysclock.sleep_for (1); // Sync
+    tm.start (3, 0);
+    sysclock.sleep_for (10);
+    uint32_t count_once = tm_count;
+    res = tm.stop ();
+    if (count_once != 1 || res != EAGAIN)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - periodic timer start (3, 0) called %u times, stop() "
+                "returned %d\n",
+                test_name, static_cast<unsigned int> (count_once),
+                static_cast<int> (res));
+        return 1;
+      }
+    tm.start (2, 0);
+    sysclock.sleep_for (8);
+    if (tm_count != 2)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - periodic timer started again called %u times in "
+                "total\n",
+                test_name, static_cast<unsigned int> (tm_count));
+        return 1;
+      }
+
+    // A one-shot timer ignores the interval.
+    timer once{ "tm-first-once", tm_count_func, nullptr };
+    tm_count = 0;
+    sysclock.sleep_for (1); // Sync
+    once.start (3, 2);
+    sysclock.sleep_for (10);
+    if (tm_count != 1)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - one-shot timer start (3, 2) called %u times\n",
+                test_name, static_cast<unsigned int> (tm_count));
+        return 1;
+      }
+
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - timers with a first expiration ok\n", test_name);
+  }
+
+  {
     // scheduler::current_thread() must return this thread when called from
     // it, and the interrupted thread when called from an interrupt: first
     // this one, which runs until the callback is called, and then another
