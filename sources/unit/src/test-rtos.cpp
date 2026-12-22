@@ -4165,6 +4165,72 @@ namespace
     return ret;
   }
 
+  int
+  pi_check_value (const char* name, const char* what,
+                  thread::priority_t actual, thread::priority_t expected)
+  {
+    if (actual == expected)
+      {
+        return 0;
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - %s: the value is %u, expected %u\n", name, what,
+            static_cast<unsigned int> (actual),
+            static_cast<unsigned int> (expected));
+    return 1;
+  }
+
+  // The assigned priority is not changed by the priority inheritance, and
+  // `priority (prio)` changes only the assigned one (#19 of the POSIX
+  // compatibility review).
+  int
+  pi_test_assigned (const char* name)
+  {
+    thread& crt = this_thread::thread ();
+    thread::priority_t prio = crt.priority_assigned ();
+    mutex m1{ "pi-m1" };
+    pi_link_args a1{ nullptr, &m1, 0, pi_rescue_ticks, ENOTRECOVERABLE };
+    int ret = 0;
+
+    ret |= pi_check_value (name, "assigned, no inheritance",
+                           crt.priority_assigned (), prio);
+
+    m1.lock ();
+    thread::attributes attr;
+    attr.th_priority = thread::priority::high;
+    thread th1{ "th-pi-a1", pi_link_func, &a1, attr };
+
+    // The waiting thread gives its priority to this one.
+    ret |= pi_check (name, "assigned, inherited", crt, thread::priority::high);
+    ret |= pi_check_value (name, "assigned, inherited priority",
+                           crt.priority_inherited (), thread::priority::high);
+    ret |= pi_check_value (name, "assigned, while boosted",
+                           crt.priority_assigned (), prio);
+    ret |= pi_check_value (name, "assigned, C function",
+                           os_thread_get_priority_assigned (
+                               reinterpret_cast<os_thread_t*> (&crt)),
+                           prio);
+
+    // A new assigned priority, lower than the inherited one.
+    crt.priority (thread::priority::low);
+    ret |= pi_check_value (name, "assigned, set while boosted",
+                           crt.priority_assigned (), thread::priority::low);
+    ret |= pi_check (name, "assigned, set while boosted", crt,
+                     thread::priority::high);
+
+    m1.unlock ();
+    th1.join ();
+    ret |= pi_check_value (name, "assigned, after unlock",
+                           crt.priority_assigned (), thread::priority::low);
+    ret |= pi_check (name, "assigned, after unlock", crt,
+                     thread::priority::low);
+    ret |= pi_check_value (name, "assigned, inherited after unlock",
+                           crt.priority_inherited (), thread::priority::none);
+    crt.priority (prio);
+    ret |= pi_check_result (name, "assigned", a1.res, result::ok);
+    return ret;
+  }
+
   // Only a thread which blocks gives its priority to the owner.
   int
   pi_test_try_lock (const char* name)
@@ -4275,9 +4341,9 @@ namespace
     printf ("\n%s - Priority inheritance\n", name);
 
     int (*const tests[]) (const char*)
-        = { pi_test_order,     pi_test_chain,    pi_test_chain_broken,
-            pi_test_deadlock,  pi_test_priority, pi_test_try_lock,
-            pi_test_new_owner, pi_test_reset };
+        = { pi_test_order,    pi_test_chain,     pi_test_chain_broken,
+            pi_test_deadlock, pi_test_priority,  pi_test_assigned,
+            pi_test_try_lock, pi_test_new_owner, pi_test_reset };
     // Run all of them, to report all the failures.
     int ret = 0;
     for (auto test : tests)
