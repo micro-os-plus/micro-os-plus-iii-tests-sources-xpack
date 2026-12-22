@@ -1561,6 +1561,228 @@ namespace
     return 0;
   }
 
+  // The size of the buffer of a receive: POSIX requires it to be not
+  // smaller than the messages of the queue; a larger one is accepted, and
+  // only the message size is written (#2 of the POSIX compatibility review).
+
+  using rs_queue = message_queue_inclusive<storage_msg_t, 2>;
+
+  constexpr std::size_t rs_extra = 8;
+
+  using rs_buffer
+      = std::array<std::uint8_t, sizeof (storage_msg_t) + rs_extra>;
+
+  struct rs_args
+  {
+    message_queue* queue;
+    rs_buffer* buf;
+    result_t res;
+    int done;
+  };
+
+  void*
+  rs_receive_func (void* args)
+  {
+    auto* p = static_cast<rs_args*> (args);
+    p->res = p->queue->receive (p->buf->data (), p->buf->size ());
+    p->done = 1;
+    return nullptr;
+  }
+
+  // The first `size` bytes must be the message, `size_sent` bytes of
+  // message and zeros, and the rest of the buffer untouched.
+  bool
+  rs_same (const rs_buffer& buf, unsigned int index, std::size_t size_sent)
+  {
+    bool same = true;
+    for (std::size_t j = 0; j < sizeof (storage_msg_t); ++j)
+      {
+        std::uint8_t expected
+            = (j < size_sent) ? storage_msg_byte (index, j, 0) : 0;
+        same = same && (buf[j] == expected);
+      }
+    for (std::size_t j = sizeof (storage_msg_t); j < buf.size (); ++j)
+      {
+        same = same && (buf[j] == storage_fill);
+      }
+    return same;
+  }
+
+  int
+  test_receive_buffer_size (const char* name)
+  {
+    rs_queue queue{ "mq-rb" };
+    message_queue& q = queue;
+    constexpr std::size_t size = sizeof (storage_msg_t);
+    rs_buffer big;
+
+    // A larger buffer, in each of the receive functions, with a full
+    // message, and with a shorter one, padded with zeros.
+    for (unsigned int form = 0; form < 8; ++form)
+      {
+        std::size_t size_sent = (form < 4) ? size : size - 2;
+
+        storage_msg_t out;
+        for (std::size_t j = 0; j < size; ++j)
+          {
+            out.bytes[j] = storage_msg_byte (form % 4, j, 0);
+          }
+        if (q.try_send (&out, size_sent, 3) != result::ok)
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - message queue try_send() %u failed\n", name, form);
+            return 1;
+          }
+
+        big.fill (storage_fill);
+        message_queue::priority_t prio = 0;
+        result_t res;
+        switch (form % 4)
+          {
+          case 0:
+            res = q.receive (big.data (), big.size (), &prio);
+            break;
+          case 1:
+            res = q.try_receive (big.data (), big.size (), &prio);
+            break;
+          case 2:
+            res = q.timed_receive (big.data (), big.size (), 5, &prio);
+            break;
+          default:
+            res = q.receive_until (big.data (), big.size (),
+                                   sysclock.now () + 5, &prio);
+            break;
+          }
+
+        if (res != result::ok || prio != 3
+            || !rs_same (big, form % 4, size_sent))
+          {
+            // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+            printf ("%s - message queue receive %u with a larger buffer "
+                    "returned %d, priority %u, wrong content\n",
+                    name, form, static_cast<int> (res),
+                    static_cast<unsigned int> (prio));
+            return 1;
+          }
+      }
+    // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+    printf ("%s - message queue receive with a larger buffer ok\n", name);
+
+    // A larger buffer, for a thread which waits for the message, which is
+    // given to it directly; a short message is padded up to the message
+    // size only.
+    {
+      thread::attributes attr;
+      attr.th_priority = thread::priority::below_normal;
+
+      big.fill (storage_fill);
+      rs_args w{ &q, &big, ENOTRECOVERABLE, 0 };
+      thread th{ "th-rb", rs_receive_func, &w, attr };
+      sysclock.sleep_for (ho_run_ticks);
+
+      storage_msg_t out;
+      for (std::size_t j = 0; j < size; ++j)
+        {
+          out.bytes[j] = storage_msg_byte (5, j, 0);
+        }
+      result_t sent = q.try_send (&out, size - 2);
+      th.join ();
+
+      if (sent != result::ok || w.done == 0 || w.res != result::ok
+          || !rs_same (big, 5, size - 2))
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - message queue send() to a waiter with a larger "
+                  "buffer returned %d, the waiter %d, wrong content\n",
+                  name, static_cast<int> (sent), static_cast<int> (w.res));
+          return 1;
+        }
+      // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+      printf ("%s - message queue send() to a waiter with a larger buffer "
+              "ok\n",
+              name);
+    }
+
+    // A killed waiter with a larger buffer: the message is sent again, with
+    // the size of the messages of the queue, not with that of the buffer.
+    {
+      thread::attributes attr;
+      attr.th_priority = thread::priority::below_normal;
+
+      big.fill (storage_fill);
+      rs_args w{ &q, &big, ENOTRECOVERABLE, 0 };
+      thread th{ "th-rb2", rs_receive_func, &w, attr };
+      sysclock.sleep_for (ho_run_ticks);
+
+      // The message goes to the waiter, which cannot run before it is
+      // killed.
+      storage_msg_t out;
+      for (std::size_t j = 0; j < size; ++j)
+        {
+          out.bytes[j] = storage_msg_byte (6, j, 0);
+        }
+      q.try_send (&out, size, 4);
+      th.kill ();
+
+      big.fill (storage_fill);
+      message_queue::priority_t prio = 0;
+      result_t res = q.try_receive (big.data (), big.size (), &prio);
+      if (w.done != 0 || res != result::ok || prio != 4
+          || !rs_same (big, 6, size))
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - message of a killed receiver with a larger buffer "
+                  "%s, try_receive() returned %d, priority %u\n",
+                  name, w.done != 0 ? "was received" : "not sent again",
+                  static_cast<int> (res), static_cast<unsigned int> (prio));
+          return 1;
+        }
+      // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+      printf ("%s - message of a killed receiver with a larger buffer sent "
+              "again ok\n",
+              name);
+    }
+
+#if defined(NDEBUG)
+    // A smaller buffer is refused, and the message remains in the queue;
+    // in the debug builds this is an assertion.
+    {
+      storage_msg_t out;
+      for (std::size_t j = 0; j < size; ++j)
+        {
+          out.bytes[j] = storage_msg_byte (7, j, 0);
+        }
+      q.try_send (&out, size, 2);
+
+      std::array<std::uint8_t, size - 1> small;
+      result_t r0 = q.receive (small.data (), small.size ());
+      result_t r1 = q.try_receive (small.data (), small.size ());
+      result_t r2 = q.timed_receive (small.data (), small.size (), 2);
+      result_t r3 = q.receive_until (small.data (), small.size (),
+                                     sysclock.now () + 2);
+
+      big.fill (storage_fill);
+      message_queue::priority_t prio = 0;
+      result_t res = q.try_receive (big.data (), big.size (), &prio);
+      if (r0 != EMSGSIZE || r1 != EMSGSIZE || r2 != EMSGSIZE || r3 != EMSGSIZE
+          || res != result::ok || prio != 2 || !rs_same (big, 7, size))
+        {
+          // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+          printf ("%s - message queue receive with a smaller buffer "
+                  "returned %d, %d, %d, %d, the message %d\n",
+                  name, static_cast<int> (r0), static_cast<int> (r1),
+                  static_cast<int> (r2), static_cast<int> (r3),
+                  static_cast<int> (res));
+          return 1;
+        }
+      // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+      printf ("%s - message queue receive with a smaller buffer ok\n", name);
+    }
+#endif
+
+    return 0;
+  }
+
   int
   test_storage_alignment (const char* name)
   {
@@ -5442,6 +5664,11 @@ test_unit_rtos (void)
     }
 
   if (test_absolute_timeouts (test_name) != 0)
+    {
+      return 1;
+    }
+
+  if (test_receive_buffer_size (test_name) != 0)
     {
       return 1;
     }
