@@ -21,6 +21,9 @@
 
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
+
+#include <sched.h>
 
 #include <test-unit.h>
 
@@ -526,6 +529,562 @@ namespace
     return failures;
   }
 
+  // ---- Threads. ---------------------------------------------------------
+
+  volatile int thread_flag = 0;
+  volatile int thread_priority = 0;
+  volatile int thread_policy = 0;
+  pthread_t thread_self_id = 0;
+
+  void*
+  return_func (void* arg)
+  {
+    return arg;
+  }
+
+  void*
+  exit_func (void* arg)
+  {
+    pthread_exit (arg);
+  }
+
+  void*
+  self_func (void* arg)
+  {
+    thread_self_id = pthread_self ();
+    sched_param param;
+    int policy = 0;
+    pthread_getschedparam (thread_self_id, &policy, &param);
+    thread_policy = policy;
+    thread_priority = param.sched_priority;
+    return arg;
+  }
+
+  void*
+  late_func (void*)
+  {
+    rtos::sysclock.sleep_for (20);
+    thread_flag = 1;
+    return nullptr;
+  }
+
+  int
+  test_thread_attributes (void)
+  {
+    int failures = 0;
+    pthread_attr_t attr;
+    int v = -1;
+    size_t sz = 0;
+    sched_param param;
+
+    failures += check ("attr_init", pthread_attr_init (&attr), 0);
+    failures += check ("attr_init null", pthread_attr_init (nullptr), EINVAL);
+    pthread_attr_getdetachstate (&attr, &v);
+    failures += check ("default detach state", v, PTHREAD_CREATE_JOINABLE);
+    failures += check (
+        "setdetachstate",
+        pthread_attr_setdetachstate (&attr, PTHREAD_CREATE_DETACHED), 0);
+    pthread_attr_getdetachstate (&attr, &v);
+    failures += check ("detach state set", v, PTHREAD_CREATE_DETACHED);
+    failures += check ("setdetachstate invalid",
+                       pthread_attr_setdetachstate (&attr, 7), EINVAL);
+
+    pthread_attr_getinheritsched (&attr, &v);
+    failures += check ("default inheritsched", v, PTHREAD_INHERIT_SCHED);
+    failures += check (
+        "setinheritsched",
+        pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED), 0);
+    failures += check ("setinheritsched invalid",
+                       pthread_attr_setinheritsched (&attr, 9), EINVAL);
+
+    pthread_attr_getschedpolicy (&attr, &v);
+    failures += check ("default policy", v, SCHED_RR);
+    failures += check ("setschedpolicy fifo",
+                       pthread_attr_setschedpolicy (&attr, SCHED_FIFO), 0);
+    pthread_attr_getschedpolicy (&attr, &v);
+    failures += check ("fifo runs as rr", v, SCHED_RR);
+    failures += check ("setschedpolicy invalid",
+                       pthread_attr_setschedpolicy (&attr, 99), EINVAL);
+
+    pthread_attr_getscope (&attr, &v);
+    failures += check ("default scope", v, PTHREAD_SCOPE_SYSTEM);
+    failures += check ("setscope process",
+                       pthread_attr_setscope (&attr, PTHREAD_SCOPE_PROCESS),
+                       ENOTSUP);
+    failures += check ("setscope invalid", pthread_attr_setscope (&attr, 5),
+                       EINVAL);
+
+    param.sched_priority = static_cast<int> (rtos::thread::priority::high);
+    failures += check ("setschedparam",
+                       pthread_attr_setschedparam (&attr, &param), 0);
+    param.sched_priority = 0;
+    pthread_attr_getschedparam (&attr, &param);
+    failures += check ("schedparam set", param.sched_priority,
+                       static_cast<int> (rtos::thread::priority::high));
+    param.sched_priority = static_cast<int> (rtos::thread::priority::idle);
+    failures += check ("setschedparam invalid",
+                       pthread_attr_setschedparam (&attr, &param), EINVAL);
+
+    failures
+        += check ("getstacksize", pthread_attr_getstacksize (&attr, &sz), 0);
+    failures += check ("default stack size is positive", sz > 0 ? 0 : 1, 0);
+    failures += check ("setstacksize too small",
+                       pthread_attr_setstacksize (&attr, 1), EINVAL);
+    failures += check ("setstacksize",
+                       pthread_attr_setstacksize (&attr, sz + 256), 0);
+    size_t sz2 = 0;
+    pthread_attr_getstacksize (&attr, &sz2);
+    failures += check ("stack size set", sz2 == sz + 256 ? 0 : 1, 0);
+
+    size_t guard = 99;
+    failures += check ("getguardsize",
+                       pthread_attr_getguardsize (&attr, &guard), 0);
+    failures += check ("no guard", static_cast<int> (guard), 0);
+    failures += check ("setguardsize zero",
+                       pthread_attr_setguardsize (&attr, 0), 0);
+    failures += check ("setguardsize non-zero",
+                       pthread_attr_setguardsize (&attr, 4096), EINVAL);
+
+    failures += check ("attr_destroy", pthread_attr_destroy (&attr), 0);
+    return failures;
+  }
+
+  int
+  test_threads (void)
+  {
+    int failures = 0;
+    pthread_t th;
+    void* value = nullptr;
+    static int token = 1;
+
+    // Joinable thread with a return value.
+    failures += check ("create",
+                       pthread_create (&th, nullptr, return_func, &token), 0);
+    failures += check ("join", pthread_join (th, &value), 0);
+    failures += check ("return value", value == &token ? 0 : 1, 0);
+
+    // pthread_exit().
+    value = nullptr;
+    pthread_create (&th, nullptr, exit_func, &token);
+    failures += check ("join, exit", pthread_join (th, &value), 0);
+    failures += check ("exit value", value == &token ? 0 : 1, 0);
+
+    // Identifiers.
+    pthread_t me = pthread_self ();
+    failures += check ("self is not zero", me != 0 ? 0 : 1, 0);
+    failures += check ("self is stable",
+                       pthread_equal (me, pthread_self ()) != 0 ? 0 : 1, 0);
+    failures += check ("join self", pthread_join (me, nullptr), EDEADLK);
+    failures += check ("join unknown", pthread_join (0, nullptr), ESRCH);
+    failures += check ("detach unknown", pthread_detach (0), ESRCH);
+
+    // The thread runs at the priority of its creator, with the default
+    // attributes.
+    sched_param mine;
+    int policy = 0;
+    failures += check ("getschedparam, main",
+                       pthread_getschedparam (me, &policy, &mine), 0);
+    failures += check ("policy, main", policy, SCHED_RR);
+    pthread_create (&th, nullptr, self_func, nullptr);
+    pthread_join (th, nullptr);
+    failures += check ("self in the thread",
+                       pthread_equal (th, thread_self_id) != 0 ? 0 : 1, 0);
+    failures += check ("priority is inherited", thread_priority,
+                       mine.sched_priority);
+    failures += check ("policy of the thread", thread_policy, SCHED_RR);
+    failures += check ("different identifiers",
+                       pthread_equal (me, th) == 0 ? 0 : 1, 0);
+
+    // Explicit scheduling.
+    pthread_attr_t attr;
+    pthread_attr_init (&attr);
+    pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED);
+    sched_param param;
+    param.sched_priority = static_cast<int> (rtos::thread::priority::high);
+    pthread_attr_setschedparam (&attr, &param);
+    pthread_create (&th, &attr, self_func, nullptr);
+    pthread_join (th, nullptr);
+    failures += check ("explicit priority", thread_priority,
+                       static_cast<int> (rtos::thread::priority::high));
+
+    // A stack of the application.
+    size_t stack_size = 0;
+    pthread_attr_t attr2;
+    pthread_attr_init (&attr2);
+    pthread_attr_getstacksize (&attr2, &stack_size);
+    void* stack = malloc (stack_size);
+    failures += check ("setstack",
+                       pthread_attr_setstack (&attr2, stack, stack_size), 0);
+    void* got_stack = nullptr;
+    size_t got_size = 0;
+    pthread_attr_getstack (&attr2, &got_stack, &got_size);
+    failures += check ("stack address set", got_stack == stack ? 0 : 1, 0);
+    failures += check ("create with a stack",
+                       pthread_create (&th, &attr2, return_func, &token), 0);
+    failures += check ("join with a stack", pthread_join (th, &value), 0);
+    failures += check ("return with a stack", value == &token ? 0 : 1, 0);
+    free (stack);
+    pthread_attr_destroy (&attr2);
+
+    // Scheduling of an existing thread.
+    failures
+        += check ("setschedprio",
+                  pthread_setschedprio (
+                      me, static_cast<int> (rtos::thread::priority::high)),
+                  0);
+    pthread_getschedparam (me, &policy, &param);
+    failures += check ("priority changed", param.sched_priority,
+                       static_cast<int> (rtos::thread::priority::high));
+    failures += check ("setschedparam",
+                       pthread_setschedparam (me, SCHED_FIFO, &mine), 0);
+    pthread_getschedparam (me, &policy, &param);
+    failures += check ("priority restored", param.sched_priority,
+                       mine.sched_priority);
+    failures += check ("policy is reported as rr", policy, SCHED_RR);
+    failures += check ("setschedparam, bad policy",
+                       pthread_setschedparam (me, 99, &mine), EINVAL);
+    failures += check ("setschedprio, bad priority",
+                       pthread_setschedprio (me, 1), EINVAL);
+    failures += check ("setschedprio, unknown", pthread_setschedprio (0, 100),
+                       ESRCH);
+    failures += check ("getschedparam, unknown",
+                       pthread_getschedparam (0, &policy, &param), ESRCH);
+
+    // A detached thread.
+    thread_flag = 0;
+    pthread_create (&th, nullptr, late_func, nullptr);
+    failures += check ("detach", pthread_detach (th), 0);
+    failures += check ("detach again", pthread_detach (th), EINVAL);
+    failures += check ("join detached", pthread_join (th, nullptr), EINVAL);
+    while (thread_flag == 0)
+      {
+        rtos::sysclock.sleep_for (1);
+      }
+    rtos::sysclock.sleep_for (5);
+
+    // Detached by the attributes; the records of the detached threads
+    // which ended are released by the next call.
+    pthread_attr_setdetachstate (&attr, PTHREAD_CREATE_DETACHED);
+    thread_flag = 0;
+    failures += check ("create detached",
+                       pthread_create (&th, &attr, late_func, nullptr), 0);
+    failures += check ("join, detached by the attributes",
+                       pthread_join (th, nullptr), EINVAL);
+    while (thread_flag == 0)
+      {
+        rtos::sysclock.sleep_for (1);
+      }
+    rtos::sysclock.sleep_for (5);
+    failures += check ("create, after a detached thread",
+                       pthread_create (&th, nullptr, return_func, &token), 0);
+    pthread_join (th, nullptr);
+    pthread_attr_destroy (&attr);
+
+    // Detaching a thread which already terminated.
+    pthread_create (&th, nullptr, return_func, &token);
+    rtos::sysclock.sleep_for (5);
+    failures += check ("detach, terminated", pthread_detach (th), 0);
+
+    // The concurrency level and the handlers of fork().
+    failures += check ("getconcurrency", pthread_getconcurrency (), 0);
+    failures += check ("setconcurrency", pthread_setconcurrency (3), 0);
+    failures += check ("concurrency is stored", pthread_getconcurrency (), 3);
+    failures += check ("setconcurrency invalid", pthread_setconcurrency (-1),
+                       EINVAL);
+    pthread_setconcurrency (0);
+    failures
+        += check ("atfork", pthread_atfork (nullptr, nullptr, nullptr), 0);
+    return failures;
+  }
+
+  // ---- Once. -------------------------------------------------------------
+
+  pthread_once_t once_control = PTHREAD_ONCE_INIT;
+  volatile int once_count = 0;
+
+  void
+  once_routine (void)
+  {
+    rtos::sysclock.sleep_for (10);
+    once_count = once_count + 1;
+  }
+
+  void*
+  once_func (void*)
+  {
+    pthread_once (&once_control, once_routine);
+    // The routine has completed when the call returns.
+    thread_flag = thread_flag + once_count;
+    return nullptr;
+  }
+
+  int
+  test_once (void)
+  {
+    int failures = 0;
+    pthread_t th1;
+    pthread_t th2;
+    thread_flag = 0;
+
+    // Above the current thread, so that both run at once; the second one
+    // calls while the routine of the first one runs.
+    pthread_attr_t attr;
+    pthread_attr_init (&attr);
+    pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED);
+    sched_param param;
+    param.sched_priority
+        = static_cast<int> (rtos::thread::priority::above_normal);
+    pthread_attr_setschedparam (&attr, &param);
+    pthread_create (&th1, &attr, once_func, nullptr);
+    pthread_create (&th2, &attr, once_func, nullptr);
+    pthread_join (th1, nullptr);
+    pthread_join (th2, nullptr);
+    pthread_attr_destroy (&attr);
+
+    failures += check ("once ran once", once_count, 1);
+    failures += check ("both saw the completed routine", thread_flag, 2);
+    failures
+        += check ("once again", pthread_once (&once_control, once_routine), 0);
+    failures += check ("once did not run again", once_count, 1);
+    failures
+        += check ("once null", pthread_once (nullptr, once_routine), EINVAL);
+    failures += check ("once null routine",
+                       pthread_once (&once_control, nullptr), EINVAL);
+    return failures;
+  }
+
+  // ---- Condition variables. ----------------------------------------------
+
+  pthread_cond_t static_cond = PTHREAD_COND_INITIALIZER;
+
+  struct cond_args
+  {
+    pthread_mutex_t* mutex;
+    pthread_cond_t* cond;
+    volatile int ready;
+    volatile int waiting;
+    volatile int done;
+    volatile int res;
+  };
+
+  void*
+  cond_waiter (void* arg)
+  {
+    cond_args* p = static_cast<cond_args*> (arg);
+    pthread_mutex_lock (p->mutex);
+    p->waiting = p->waiting + 1;
+    while (!p->ready)
+      {
+        int r = pthread_cond_wait (p->cond, p->mutex);
+        if (r != 0)
+          {
+            p->res = r;
+            break;
+          }
+      }
+    p->done = p->done + 1;
+    pthread_mutex_unlock (p->mutex);
+    return nullptr;
+  }
+
+  // Wait until the threads wait for the condition variable; they hold the
+  // mutex until then.
+  void
+  wait_waiters (cond_args& a, int n)
+  {
+    while (a.waiting != n)
+      {
+        rtos::sysclock.sleep_for (1);
+      }
+  }
+
+  int
+  test_cond_attributes (void)
+  {
+    int failures = 0;
+    pthread_condattr_t attr;
+    clockid_t clk = CLOCK_MONOTONIC;
+
+    failures += check ("condattr_init", pthread_condattr_init (&attr), 0);
+    failures += check ("condattr_getclock",
+                       pthread_condattr_getclock (&attr, &clk), 0);
+    failures += check ("default clock", clk == CLOCK_REALTIME ? 0 : 1, 0);
+    failures += check ("condattr_setclock",
+                       pthread_condattr_setclock (&attr, CLOCK_MONOTONIC), 0);
+    pthread_condattr_getclock (&attr, &clk);
+    failures += check ("clock set", clk == CLOCK_MONOTONIC ? 0 : 1, 0);
+    failures += check (
+        "condattr_setclock invalid",
+        pthread_condattr_setclock (&attr, static_cast<clockid_t> (99)),
+        EINVAL);
+    failures
+        += check ("condattr_destroy", pthread_condattr_destroy (&attr), 0);
+    failures
+        += check ("condattr null", pthread_condattr_init (nullptr), EINVAL);
+    return failures;
+  }
+
+  int
+  test_cond (void)
+  {
+    int failures = 0;
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    pthread_mutex_init (&mutex, nullptr);
+    failures += check ("cond_init", pthread_cond_init (&cond, nullptr), 0);
+
+    // Above the current thread, so that the waiters run at once.
+    pthread_attr_t attr;
+    pthread_attr_init (&attr);
+    pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED);
+    sched_param param;
+    param.sched_priority
+        = static_cast<int> (rtos::thread::priority::above_normal);
+    pthread_attr_setschedparam (&attr, &param);
+
+    // signal(): wakes the waiter.
+    {
+      cond_args a{ &mutex, &cond, 0, 0, 0, 0 };
+      pthread_t th;
+      pthread_create (&th, &attr, cond_waiter, &a);
+      wait_waiters (a, 1);
+      pthread_mutex_lock (&mutex);
+      a.ready = 1;
+      failures += check ("signal", pthread_cond_signal (&cond), 0);
+      pthread_mutex_unlock (&mutex);
+      pthread_join (th, nullptr);
+      failures += check ("waiter woken", a.done, 1);
+      failures += check ("waiter result", a.res, 0);
+    }
+
+    // broadcast(): wakes all the waiters.
+    {
+      cond_args a{ &mutex, &cond, 0, 0, 0, 0 };
+      pthread_t th1;
+      pthread_t th2;
+      pthread_create (&th1, &attr, cond_waiter, &a);
+      pthread_create (&th2, &attr, cond_waiter, &a);
+      wait_waiters (a, 2);
+      pthread_mutex_lock (&mutex);
+      a.ready = 1;
+      failures += check ("broadcast", pthread_cond_broadcast (&cond), 0);
+      pthread_mutex_unlock (&mutex);
+      pthread_join (th1, nullptr);
+      pthread_join (th2, nullptr);
+      failures += check ("all waiters woken", a.done, 2);
+    }
+
+    // The static initialiser.
+    {
+      cond_args a{ &mutex, &static_cond, 0, 0, 0, 0 };
+      pthread_t th;
+      pthread_create (&th, &attr, cond_waiter, &a);
+      wait_waiters (a, 1);
+      pthread_mutex_lock (&mutex);
+      a.ready = 1;
+      pthread_cond_signal (&static_cond);
+      pthread_mutex_unlock (&mutex);
+      pthread_join (th, nullptr);
+      failures += check ("static cond", a.done, 1);
+      failures += check ("static cond destroy",
+                         pthread_cond_destroy (&static_cond), 0);
+      failures += check ("destroyed cond", pthread_cond_signal (&static_cond),
+                         EINVAL);
+    }
+
+    // Timed waits.
+    timespec now;
+    timespec abstime;
+    timespec after;
+
+    pthread_mutex_lock (&mutex);
+    clock_gettime (CLOCK_REALTIME, &now);
+    abstime = now;
+    add_ms (abstime, 20);
+    failures
+        += check ("timedwait times out",
+                  pthread_cond_timedwait (&cond, &mutex, &abstime), ETIMEDOUT);
+    clock_gettime (CLOCK_REALTIME, &after);
+    failures += check ("not earlier than the deadline",
+                       diff_ms (after, abstime) >= 0 ? 0 : 1, 0);
+    failures += check ("not much later than the deadline",
+                       diff_ms (after, abstime) < 100 ? 0 : 1, 0);
+
+    // The mutex is owned again after the timeout.
+    failures += check ("mutex owned after the timeout",
+                       pthread_mutex_unlock (&mutex), 0);
+    pthread_mutex_lock (&mutex);
+
+    // A deadline in the past times out at once.
+    abstime.tv_sec = 0;
+    abstime.tv_nsec = 0;
+    failures
+        += check ("timedwait, past deadline",
+                  pthread_cond_timedwait (&cond, &mutex, &abstime), ETIMEDOUT);
+
+    abstime.tv_sec = 1;
+    abstime.tv_nsec = 1000000000;
+    failures
+        += check ("timedwait, invalid deadline",
+                  pthread_cond_timedwait (&cond, &mutex, &abstime), EINVAL);
+
+    clock_gettime (CLOCK_MONOTONIC, &now);
+    abstime = now;
+    add_ms (abstime, 20);
+    failures += check (
+        "clockwait, monotonic",
+        pthread_cond_clockwait (&cond, &mutex, CLOCK_MONOTONIC, &abstime),
+        ETIMEDOUT);
+    failures
+        += check ("clockwait, invalid clock",
+                  pthread_cond_clockwait (
+                      &cond, &mutex, static_cast<clockid_t> (99), &abstime),
+                  EINVAL);
+    pthread_mutex_unlock (&mutex);
+
+    // The clock of the attributes.
+    pthread_condattr_t cattr;
+    pthread_condattr_init (&cattr);
+    pthread_condattr_setclock (&cattr, CLOCK_MONOTONIC);
+    pthread_cond_t cond2;
+    pthread_cond_init (&cond2, &cattr);
+    pthread_mutex_lock (&mutex);
+    clock_gettime (CLOCK_MONOTONIC, &now);
+    abstime = now;
+    add_ms (abstime, 20);
+    failures += check ("timedwait with the clock of the attributes",
+                       pthread_cond_timedwait (&cond2, &mutex, &abstime),
+                       ETIMEDOUT);
+    clock_gettime (CLOCK_MONOTONIC, &after);
+    failures += check ("waited until the monotonic deadline",
+                       diff_ms (after, abstime) >= 0 ? 0 : 1, 0);
+    pthread_mutex_unlock (&mutex);
+    pthread_cond_destroy (&cond2);
+    pthread_condattr_destroy (&cattr);
+
+    // A timed wait that is signalled before the deadline.
+    {
+      cond_args a{ &mutex, &cond, 0, 0, 0, 0 };
+      pthread_t th;
+      pthread_create (&th, &attr, cond_waiter, &a);
+      wait_waiters (a, 1);
+      pthread_mutex_lock (&mutex);
+      a.ready = 1;
+      pthread_cond_signal (&cond);
+      pthread_mutex_unlock (&mutex);
+      pthread_join (th, nullptr);
+      failures += check ("woken before the deadline", a.done, 1);
+    }
+
+    failures += check ("cond_destroy", pthread_cond_destroy (&cond), 0);
+    failures += check ("cond null", pthread_cond_signal (nullptr), EINVAL);
+    failures += check ("cond_wait null mutex",
+                       pthread_cond_wait (&cond, nullptr), EINVAL);
+    pthread_mutex_destroy (&mutex);
+    pthread_attr_destroy (&attr);
+    return failures;
+  }
+
   int
   test_blocking (void)
   {
@@ -566,6 +1125,11 @@ test_unit_posix_layer (void)
   failures += test_timedlock ();
   failures += test_robust ();
   failures += test_prioceiling ();
+  failures += test_thread_attributes ();
+  failures += test_threads ();
+  failures += test_once ();
+  failures += test_cond_attributes ();
+  failures += test_cond ();
 
   if (failures != 0)
     {
