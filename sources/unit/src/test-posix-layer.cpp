@@ -18,8 +18,11 @@
 #endif
 
 #include <cmsis-plus/rtos/os.h>
+// After os.h, which it needs.
+#include <cmsis-plus/estd/memory_resource>
 
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -2004,6 +2007,186 @@ namespace
     }
     return failures;
   }
+  // ---- Regressions: no memory. --------------------------------------------
+
+  void*
+  echo_thread (void* arg)
+  {
+    return arg;
+  }
+
+  // Create a thread and join it; return the number of failures.
+  int
+  check_create (const char* what)
+  {
+    pthread_t th{};
+    void* res = nullptr;
+    const int created = pthread_create (&th, nullptr, echo_thread, &th);
+    if (created == 0)
+      {
+        pthread_join (th, &res);
+      }
+    return check (what, created, 0) + check (what, res == &th ? 0 : 1, 0);
+  }
+
+#if defined(OS_IS_CROSS_BUILD)
+  // The blocks which exhaust a memory resource, the last allocated first.
+  struct memory_block
+  {
+    memory_block* next;
+    std::size_t size;
+  };
+
+  memory_block* memory_blocks = nullptr;
+
+  // Large blocks first, then small ones, for what remains, since the records
+  // of the layer are small. The handler is removed only here, so that the
+  // functions under test run with it, as in an application.
+  void
+  exhaust_memory (rtos::memory::memory_resource* resource)
+  {
+    rtos::scheduler::critical_section scs;
+    auto handler = resource->out_of_memory_handler (nullptr);
+    for (std::size_t size : { std::size_t{ 64 }, sizeof (memory_block) })
+      {
+        while (void* p = resource->allocate (size))
+          {
+            memory_block* block = static_cast<memory_block*> (p);
+            block->next = memory_blocks;
+            block->size = size;
+            memory_blocks = block;
+          }
+      }
+    resource->out_of_memory_handler (handler);
+  }
+
+  bool
+  release_memory_block (rtos::memory::memory_resource* resource)
+  {
+    memory_block* block = memory_blocks;
+    if (block == nullptr)
+      {
+        return false;
+      }
+    memory_blocks = block->next;
+    resource->deallocate (block, block->size);
+    return true;
+  }
+
+  void
+  unused_timer_func (sigval)
+  {
+  }
+
+  // Release the memory of a resource block by block, so that, in turn, each
+  // allocation from it fails.
+  int
+  check_exhaustion (rtos::memory::memory_resource* resource)
+  {
+    int failures = 0;
+    pthread_t th{};
+    void* value = nullptr;
+    int count = 0;
+    int res;
+    auto handler = resource->out_of_memory_handler ();
+
+    exhaust_memory (resource);
+    while ((res = pthread_create (&th, nullptr, echo_thread, &th)) == EAGAIN
+           && release_memory_block (resource))
+      {
+        ++count;
+      }
+    if (res == 0)
+      {
+        pthread_join (th, &value);
+      }
+    while (release_memory_block (resource))
+      {
+      }
+    failures += check ("create with little memory", res, 0);
+    failures += check ("create failed first", count > 0 ? 0 : 1, 0);
+
+    // The same for timer_create(), which also starts the notification
+    // thread, if there is none.
+    sigevent sev{};
+    sev.sigev_notify = SIGEV_THREAD;
+    sev.sigev_notify_function = unused_timer_func;
+    timer_t id{};
+    exhaust_memory (resource);
+    res = timer_create (CLOCK_MONOTONIC, &sev, &id);
+    int error = errno;
+    while (release_memory_block (resource))
+      {
+      }
+    failures += check ("timer_create without memory", res, -1);
+    failures += check ("timer_create without memory, errno", error, EAGAIN);
+
+    // Start the notification thread while the memory is free: it exists
+    // until the end, and the lifo resource of the system memory would not
+    // use the memory above it, if it were allocated in the middle.
+    res = timer_create (CLOCK_MONOTONIC, &sev, &id);
+    failures += check ("timer_create after the failure", res, 0);
+    if (res == 0)
+      {
+        timer_delete (id);
+      }
+
+    exhaust_memory (resource);
+    count = 0;
+    while ((res = timer_create (CLOCK_MONOTONIC, &sev, &id)) == -1
+           && errno == EAGAIN && release_memory_block (resource))
+      {
+        ++count;
+      }
+    if (res == 0)
+      {
+        timer_delete (id);
+      }
+    while (release_memory_block (resource))
+      {
+      }
+    failures += check ("timer_create with little memory", res, 0);
+    failures += check ("timer_create failed first", count > 0 ? 0 : 1, 0);
+    failures
+        += check ("handler restored",
+                  resource->out_of_memory_handler () == handler ? 0 : 1, 0);
+
+    return failures;
+  }
+#endif // defined(OS_IS_CROSS_BUILD)
+
+  int
+  test_no_memory (void)
+  {
+    int failures = 0;
+    pthread_t th{};
+
+    // A stack which cannot be allocated, on any platform.
+    pthread_attr_t attr;
+    pthread_attr_init (&attr);
+    const std::size_t huge[] = { SIZE_MAX / 4, SIZE_MAX };
+    for (std::size_t size : huge)
+      {
+        failures += check ("huge stack size",
+                           pthread_attr_setstacksize (&attr, size), 0);
+        failures += check ("create without memory for the stack",
+                           pthread_create (&th, &attr, echo_thread, nullptr),
+                           EAGAIN);
+      }
+    pthread_attr_destroy (&attr);
+    failures += check_create ("create after the failure");
+
+#if defined(OS_IS_CROSS_BUILD)
+    // The object and the stack of a thread are in the system memory, and
+    // the record of the layer in the application memory.
+    failures += check_exhaustion (rtos::memory::get_default_resource ());
+    failures += check_exhaustion (estd::pmr::get_default_resource ());
+    failures += check_create ("create after the exhaustion");
+#endif // defined(OS_IS_CROSS_BUILD)
+
+    return failures;
+  }
+
   // ---- Regressions: cancellation. -----------------------------------------
 
   // Create a thread at a given priority.
@@ -2514,6 +2697,8 @@ test_unit_posix_layer (void)
   failures += test_semaphores ();
   failures += test_sched ();
   failures += test_sleep ();
+  // Before test_timers(), so that the notification thread is not started yet.
+  failures += test_no_memory ();
   failures += test_timers ();
   failures += test_keys ();
   failures += test_barriers ();
