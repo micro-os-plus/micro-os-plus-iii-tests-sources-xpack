@@ -1391,7 +1391,11 @@ namespace
         p->mtx->unlock ();
         break;
       case 2:
+        // The main thread holds the mutex until it waits, so the signal
+        // cannot come before the wait, even if the main thread is delayed.
+        p->mtx->lock ();
         p->cv->signal ();
+        p->mtx->unlock ();
         break;
       case 3:
         p->pool->free (p->blk);
@@ -1625,6 +1629,11 @@ namespace
           {
             queue.try_send (&msg);
           }
+        if (k == 2)
+          {
+            // Locked before the thread starts; see ab_func().
+            mtx.lock ();
+          }
         thread th{ "th-ab", ab_func, &a, attr };
         start = sysclock.now ();
         clock::timestamp_t deadline = start + 10 * span;
@@ -1638,7 +1647,6 @@ namespace
             break;
           case 2:
             what = "condition variable wait_until() signalled";
-            mtx.lock ();
             res = cv.wait_until (mtx, deadline);
             mtx.unlock ();
             break;
