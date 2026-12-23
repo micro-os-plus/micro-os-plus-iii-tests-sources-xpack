@@ -2004,6 +2004,489 @@ namespace
     }
     return failures;
   }
+  // ---- Regressions: cancellation. -----------------------------------------
+
+  // Create a thread at a given priority.
+  pthread_t
+  create_at (rtos::thread::priority_t priority, void* (*function) (void*),
+             void* arg)
+  {
+    pthread_attr_t attr;
+    pthread_attr_init (&attr);
+    pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED);
+    sched_param param;
+    param.sched_priority = static_cast<int> (priority);
+    pthread_attr_setschedparam (&attr, &param);
+    pthread_t th = 0;
+    pthread_create (&th, &attr, function, arg);
+    pthread_attr_destroy (&attr);
+    return th;
+  }
+
+  volatile int defect_flag = 0;
+  volatile int defect_res = 0;
+  volatile int defect_done = 0;
+
+  // The cancellation request arrives together with the semaphore.
+  void*
+  cancel_with_event_thread (void*)
+  {
+    cancel_stage = 1;
+    sem_wait (&cancel_sem);
+    pthread_setcancelstate (PTHREAD_CANCEL_DISABLE, nullptr);
+    defect_flag = rtos::this_thread::thread ().interrupted () ? 1 : 0;
+    timespec rq = { 0, 2000000 };
+    defect_res = nanosleep (&rq, nullptr);
+    pthread_setcancelstate (PTHREAD_CANCEL_ENABLE, nullptr);
+    pthread_testcancel ();
+    cancel_stage = 2; // Must not be reached.
+    return nullptr;
+  }
+
+  pthread_barrier_t defect_barrier;
+  pthread_rwlock_t defect_rwlock;
+  rtos::thread* volatile defect_native = nullptr;
+
+  // Waits with the interrupted flag set, at a barrier if the argument is
+  // null, otherwise for a read lock.
+  void*
+  interrupted_wait_thread (void* arg)
+  {
+    defect_native = &rtos::this_thread::thread ();
+    rtos::this_thread::thread ().interrupt (true);
+    if (arg == nullptr)
+      {
+        pthread_barrier_wait (&defect_barrier);
+      }
+    else
+      {
+        pthread_rwlock_rdlock (&defect_rwlock);
+        pthread_rwlock_unlock (&defect_rwlock);
+      }
+    defect_flag = rtos::this_thread::thread ().interrupted () ? 1 : 0;
+    rtos::this_thread::thread ().interrupt (false);
+    defect_done = 1;
+    return nullptr;
+  }
+
+  // Waits once for the condition variable, and counts the wake-ups.
+  void*
+  cond_waiter_thread (void*)
+  {
+    pthread_mutex_lock (&cancel_mutex);
+    pthread_cleanup_push (unlock_handler, nullptr);
+    pthread_cond_wait (&cancel_cond, &cancel_mutex);
+    defect_done = defect_done + 1;
+    pthread_cleanup_pop (1);
+    return nullptr;
+  }
+
+  // Reaches a cancellation point while the thread terminates.
+  void
+  sleeping_handler (void*)
+  {
+    timespec rq = { 0, 2000000 };
+    nanosleep (&rq, nullptr);
+    defect_done = defect_done + 1;
+  }
+
+  // Exits, or returns, with a cancellation request pending.
+  void*
+  cancel_self_thread (void* arg)
+  {
+    pthread_setspecific (cancel_key, &cancel_marker);
+    pthread_cleanup_push (sleeping_handler, nullptr);
+    pthread_cancel (pthread_self ());
+    if (arg != nullptr)
+      {
+        pthread_exit (&cancel_marker);
+      }
+    pthread_cleanup_pop (0);
+    return &cancel_marker;
+  }
+
+  int
+  test_cancellation_defects (void)
+  {
+    int failures = 0;
+    pthread_t th;
+    void* res = nullptr;
+
+    // The request and the event arrive together; the flag of the core must
+    // not remain set.
+    sem_init (&cancel_sem, 0, 0);
+    cancel_stage = 0;
+    defect_flag = -1;
+    defect_res = -1;
+    pthread_create (&th, nullptr, cancel_with_event_thread, nullptr);
+    wait_stage (1);
+    {
+      rtos::scheduler::critical_section cs;
+      sem_post (&cancel_sem);
+      pthread_cancel (th);
+    }
+    pthread_join (th, &res);
+    failures += check ("event and cancel: flag", defect_flag, 0);
+    failures += check ("event and cancel: nanosleep", defect_res, 0);
+    failures += check ("event and cancel: still pending",
+                       res == PTHREAD_CANCELED ? 0 : 1, 0);
+    sem_destroy (&cancel_sem);
+
+    // The internal waits of the barriers and of the read-write locks do not
+    // depend on the interrupted flag.
+    pthread_barrier_init (&defect_barrier, nullptr, 2);
+    pthread_rwlock_init (&defect_rwlock, nullptr);
+    for (int k = 0; k < 2; ++k)
+      {
+        defect_native = nullptr;
+        defect_flag = -1;
+        defect_done = 0;
+        if (k == 1)
+          {
+            pthread_rwlock_wrlock (&defect_rwlock);
+          }
+        th = create_at (rtos::thread::priority::below_normal,
+                        interrupted_wait_thread,
+                        k == 0 ? nullptr : &cancel_marker);
+        rtos::sysclock.sleep_for (10);
+        // The thread waits, with the flag held back; if it spins instead,
+        // clear the flag, to rescue it.
+        rtos::thread* native = defect_native;
+        const int spinning = native->interrupted () ? 1 : 0;
+        if (spinning != 0)
+          {
+            native->interrupt (false);
+            rtos::sysclock.sleep_for (10);
+          }
+        failures += check ("interrupted wait blocks", spinning, 0);
+        if (k == 0)
+          {
+            pthread_barrier_wait (&defect_barrier);
+          }
+        else
+          {
+            pthread_rwlock_unlock (&defect_rwlock);
+          }
+        pthread_join (th, nullptr);
+        failures += check ("interrupted wait ended", defect_done, 1);
+        failures += check ("flag restored", defect_flag, 1);
+      }
+    pthread_barrier_destroy (&defect_barrier);
+    pthread_rwlock_destroy (&defect_rwlock);
+
+    // A cancelled waiter does not consume a signal.
+    pthread_mutex_init (&cancel_mutex, nullptr);
+    pthread_cond_init (&cancel_cond, nullptr);
+    defect_done = 0;
+    pthread_t first = create_at (rtos::thread::priority::above_normal,
+                                 cond_waiter_thread, nullptr);
+    pthread_t second = create_at (rtos::thread::priority::above_normal,
+                                  cond_waiter_thread, nullptr);
+    {
+      rtos::scheduler::critical_section cs;
+      pthread_cond_signal (&cancel_cond);
+      pthread_cancel (first);
+    }
+    rtos::sysclock.sleep_for (10);
+    failures += check ("signal passed to the other waiter", defect_done, 1);
+    pthread_cond_broadcast (&cancel_cond); // Rescue.
+    pthread_join (first, &res);
+    failures += check ("first waiter cancelled",
+                       res == PTHREAD_CANCELED ? 0 : 1, 0);
+    pthread_join (second, nullptr);
+    pthread_cond_destroy (&cancel_cond);
+    pthread_mutex_destroy (&cancel_mutex);
+
+    // A terminating thread does not act on a pending request.
+    pthread_key_create (&cancel_key, sleeping_handler);
+    for (int k = 0; k < 2; ++k)
+      {
+        defect_done = 0;
+        pthread_create (&th, nullptr, cancel_self_thread,
+                        k == 0 ? nullptr : &cancel_marker);
+        pthread_join (th, &res);
+        failures += check ("terminating: exit value",
+                           res == &cancel_marker ? 0 : 1, 0);
+        // The destructor, and, for pthread_exit(), the handler.
+        failures += check ("terminating: completed", defect_done, k + 1);
+      }
+    pthread_key_delete (cancel_key);
+
+    return failures;
+  }
+
+  // ---- Regressions: pthread_once(). ---------------------------------------
+
+  pthread_once_t abandoned_once = PTHREAD_ONCE_INIT;
+  volatile int abandoned_runs = 0;
+
+  // Blocks in its first run, until the thread is cancelled.
+  void
+  abandoned_routine (void)
+  {
+    abandoned_runs = abandoned_runs + 1;
+    if (abandoned_runs == 1)
+      {
+        sem_wait (&cancel_sem);
+      }
+  }
+
+  void*
+  abandoned_once_thread (void* arg)
+  {
+    *static_cast<int*> (arg)
+        = pthread_once (&abandoned_once, abandoned_routine);
+    return nullptr;
+  }
+
+  pthread_once_t outer_once = PTHREAD_ONCE_INIT;
+  pthread_once_t inner_once = PTHREAD_ONCE_INIT;
+  volatile int inner_runs = 0;
+  pthread_t inner_thread;
+
+  void
+  inner_routine (void)
+  {
+    inner_runs = inner_runs + 1;
+  }
+
+  void*
+  inner_once_thread (void*)
+  {
+    pthread_once (&inner_once, inner_routine);
+    sem_post (&cancel_sem);
+    return nullptr;
+  }
+
+  // Waits for a thread which uses another control.
+  void
+  outer_routine (void)
+  {
+    // A recursive call returns at once.
+    defect_flag = pthread_once (&outer_once, outer_routine);
+    inner_thread = create_at (rtos::thread::priority::above_normal,
+                              inner_once_thread, nullptr);
+    timespec abstime;
+    clock_gettime (CLOCK_REALTIME, &abstime);
+    add_ms (abstime, 200);
+    defect_res = sem_timedwait (&cancel_sem, &abstime);
+  }
+
+  int
+  test_once_defects (void)
+  {
+    int failures = 0;
+    void* res = nullptr;
+
+    // The routine of a cancelled thread did not run; a waiting thread runs
+    // it again.
+    sem_init (&cancel_sem, 0, 0);
+    int res_first = -1;
+    int res_second = -1;
+    pthread_t first = create_at (rtos::thread::priority::above_normal,
+                                 abandoned_once_thread, &res_first);
+    pthread_t second = create_at (rtos::thread::priority::above_normal,
+                                  abandoned_once_thread, &res_second);
+    pthread_cancel (first);
+    pthread_join (first, &res);
+    failures
+        += check ("routine cancelled", res == PTHREAD_CANCELED ? 0 : 1, 0);
+    pthread_join (second, nullptr);
+    failures += check ("waiter returned", res_second, 0);
+    failures += check ("waiter ran the routine", abandoned_runs, 2);
+    failures += check ("once again",
+                       pthread_once (&abandoned_once, abandoned_routine), 0);
+    failures += check ("completed once", abandoned_runs, 2);
+    sem_destroy (&cancel_sem);
+
+    // The controls are independent.
+    sem_init (&cancel_sem, 0, 0);
+    defect_flag = -1;
+    defect_res = -1;
+    failures
+        += check ("outer once", pthread_once (&outer_once, outer_routine), 0);
+    failures += check ("recursive once", defect_flag, 0);
+    failures += check ("inner once did not wait for the outer", defect_res, 0);
+    failures += check ("inner ran", inner_runs, 1);
+    pthread_join (inner_thread, nullptr);
+    sem_destroy (&cancel_sem);
+
+    return failures;
+  }
+
+  // ---- Regressions: timers. -----------------------------------------------
+
+  volatile int callback_count = 0;
+  volatile int callback_started = 0;
+  volatile int callback_ended = 0;
+  volatile int callback_res = 0;
+  volatile int callback_state = 0;
+  timer_t callback_timer;
+
+  void
+  deleting_callback (sigval)
+  {
+    callback_res = timer_delete (callback_timer);
+    callback_count = callback_count + 1;
+  }
+
+  void
+  slow_callback (sigval)
+  {
+    callback_started = 1;
+    rtos::sysclock.sleep_for (20);
+    callback_ended = 1;
+  }
+
+  [[noreturn]] void
+  exiting_callback (sigval)
+  {
+    callback_count = callback_count + 1;
+    pthread_exit (nullptr);
+  }
+
+  void
+  self_cancelling_callback (sigval)
+  {
+    callback_res = pthread_cancel (pthread_self ());
+    callback_count = callback_count + 1;
+    pthread_testcancel ();
+    callback_ended = 1; // Must not be reached.
+  }
+
+  void
+  disabling_callback (sigval)
+  {
+    int old = -1;
+    pthread_setcancelstate (PTHREAD_CANCEL_DISABLE, &old);
+    callback_state = old;
+    callback_count = callback_count + 1;
+  }
+
+  [[noreturn]] void
+  deleting_exiting_callback (sigval)
+  {
+    timer_delete (callback_timer);
+    callback_count = callback_count + 1;
+    pthread_exit (nullptr);
+  }
+
+  // Create a timer with a function, and arm it.
+  timer_t
+  start_timer (void (*function) (sigval), long first_ms, long interval_ms)
+  {
+    sigevent sev{};
+    sev.sigev_notify = SIGEV_THREAD;
+    sev.sigev_notify_function = function;
+    timer_t id{};
+    timer_create (CLOCK_MONOTONIC, &sev, &id);
+    callback_timer = id;
+    itimerspec its{};
+    its.it_value.tv_nsec = first_ms * 1000000;
+    its.it_interval.tv_nsec = interval_ms * 1000000;
+    timer_settime (id, 0, &its, nullptr);
+    return id;
+  }
+
+  // Wait for a number of notifications, at most one second.
+  int
+  wait_callbacks (int n)
+  {
+    for (int i = 0; i < 1000 && callback_count < n; ++i)
+      {
+        rtos::sysclock.sleep_for (1);
+      }
+    rtos::sysclock.sleep_for (5);
+    return callback_count >= n ? 0 : 1;
+  }
+
+  int
+  test_timer_defects (void)
+  {
+    int failures = 0;
+    itimerspec its{};
+
+    // Deleted by its own function.
+    callback_count = 0;
+    callback_res = -1;
+    timer_t id = start_timer (deleting_callback, 2, 2);
+    failures += check ("delete in callback", wait_callbacks (1), 0);
+    rtos::sysclock.sleep_for (10);
+    failures += check ("delete in callback, result", callback_res, 0);
+    failures += check ("no more notifications", callback_count, 1);
+    failures += check ("deleted",
+                       timer_gettime (id, &its) == -1 && errno == EINVAL, 1);
+
+    // timer_delete() does not wait for the function to return.
+    callback_started = 0;
+    callback_ended = 0;
+    id = start_timer (slow_callback, 1, 0);
+    while (callback_started == 0)
+      {
+        rtos::sysclock.sleep_for (1);
+      }
+    failures += check ("delete during callback", timer_delete (id), 0);
+    failures += check ("delete did not wait", callback_ended, 0);
+    rtos::sysclock.sleep_for (50);
+    failures += check ("callback ended", callback_ended, 1);
+
+    // pthread_exit() in the function does not stop the notifications.
+    callback_count = 0;
+    id = start_timer (exiting_callback, 10, 10);
+    failures += check ("notified after pthread_exit()", wait_callbacks (3), 0);
+    timer_delete (id);
+    rtos::sysclock.sleep_for (20);
+
+    // Neither does a cancellation of the function itself.
+    callback_count = 0;
+    callback_res = -1;
+    callback_ended = 0;
+    id = start_timer (self_cancelling_callback, 10, 10);
+    failures += check ("notified after cancellation", wait_callbacks (2), 0);
+    failures += check ("cancel the callback thread", callback_res, 0);
+    failures += check ("cancelled in the callback", callback_ended, 0);
+    timer_delete (id);
+    rtos::sysclock.sleep_for (20);
+
+    // Each function starts with the cancellation enabled.
+    callback_count = 0;
+    callback_state = -1;
+    id = start_timer (disabling_callback, 10, 10);
+    failures += check ("disabling callback", wait_callbacks (2), 0);
+    failures += check ("cancellation enabled again", callback_state,
+                       PTHREAD_CANCEL_ENABLE);
+    timer_delete (id);
+
+    // Deleted by a function which then ends its thread.
+    callback_count = 0;
+    start_timer (deleting_exiting_callback, 5, 0);
+    failures += check ("delete and exit", wait_callbacks (1), 0);
+    callback_count = 0;
+    id = start_timer (disabling_callback, 5, 0);
+    failures
+        += check ("notified after delete and exit", wait_callbacks (1), 0);
+    timer_delete (id);
+
+    // A relative timer does not expire early: with the current tick partly
+    // elapsed, one more is needed.
+    timer_create (CLOCK_MONOTONIC, nullptr, &id);
+    its = {};
+    its.it_value.tv_nsec = 5000000;
+    its.it_interval.tv_nsec = 5000000;
+    itimerspec left{};
+    rtos::sysclock.sleep_for (1); // Start of a tick.
+    timer_settime (id, 0, &its, nullptr);
+    timer_gettime (id, &left);
+    failures += check (
+        "relative timer not early",
+        (left.it_value.tv_sec == 0 && left.it_value.tv_nsec > 5000000) ? 0 : 1,
+        0);
+    failures += check ("interval not changed",
+                       left.it_interval.tv_nsec == 5000000 ? 0 : 1, 0);
+    timer_delete (id);
+
+    return failures;
+  }
 } // namespace
 
 // ----------------------------------------------------------------------------
@@ -2037,6 +2520,9 @@ test_unit_posix_layer (void)
   failures += test_rwlocks ();
   failures += test_spinlocks ();
   failures += test_cancellation ();
+  failures += test_cancellation_defects ();
+  failures += test_once_defects ();
+  failures += test_timer_defects ();
 
   if (failures != 0)
     {
