@@ -351,6 +351,181 @@ namespace
     return failures;
   }
 
+  // Locks the shared mutex, and terminates without unlocking it.
+  void*
+  die_func (void*)
+  {
+    shared_progress = pthread_mutex_lock (&shared_mutex);
+    return nullptr;
+  }
+
+  // Locks the shared mutex; the result is in shared_progress.
+  void*
+  lock_result_func (void*)
+  {
+    int res = pthread_mutex_lock (&shared_mutex);
+    shared_progress = res == 0 ? 100 : res;
+    if (res == 0)
+      {
+        pthread_mutex_unlock (&shared_mutex);
+      }
+    return nullptr;
+  }
+
+  int
+  test_robust (void)
+  {
+    int failures = 0;
+    pthread_mutexattr_t attr;
+    int v = -1;
+
+    pthread_mutexattr_init (&attr);
+    failures += check ("attr getrobust",
+                       pthread_mutexattr_getrobust (&attr, &v), 0);
+    failures += check ("default robustness", v, PTHREAD_MUTEX_STALLED);
+    failures += check ("attr setrobust invalid",
+                       pthread_mutexattr_setrobust (&attr, 5), EINVAL);
+    failures += check (
+        "attr setrobust",
+        pthread_mutexattr_setrobust (&attr, PTHREAD_MUTEX_ROBUST), 0);
+    pthread_mutexattr_getrobust (&attr, &v);
+    failures += check ("robustness set", v, PTHREAD_MUTEX_ROBUST);
+
+    rtos::thread::attributes tattr;
+    tattr.th_priority = rtos::thread::priority::above_normal;
+
+    // The owner terminates while holding the mutex.
+    pthread_mutex_init (&shared_mutex, &attr);
+    failures += check ("consistent, not locked",
+                       pthread_mutex_consistent (&shared_mutex), EINVAL);
+    shared_progress = -1;
+    {
+      rtos::thread th{ "th-posix-die", die_func, nullptr, tattr };
+      th.join ();
+    }
+    failures += check ("owner locked", shared_progress, 0);
+    failures += check ("lock reports the dead owner",
+                       pthread_mutex_lock (&shared_mutex), EOWNERDEAD);
+    failures
+        += check ("consistent", pthread_mutex_consistent (&shared_mutex), 0);
+    failures += check ("unlock", pthread_mutex_unlock (&shared_mutex), 0);
+    failures += check ("lock again", pthread_mutex_lock (&shared_mutex), 0);
+    failures
+        += check ("unlock again", pthread_mutex_unlock (&shared_mutex), 0);
+    failures += check ("consistent, healthy",
+                       pthread_mutex_consistent (&shared_mutex), EINVAL);
+    pthread_mutex_destroy (&shared_mutex);
+
+    // The new owner does not make the state consistent.
+    pthread_mutex_init (&shared_mutex, &attr);
+    {
+      rtos::thread th{ "th-posix-die2", die_func, nullptr, tattr };
+      th.join ();
+    }
+    failures += check ("lock reports the dead owner, again",
+                       pthread_mutex_lock (&shared_mutex), EOWNERDEAD);
+    pthread_mutex_unlock (&shared_mutex);
+    failures += check ("not recoverable", pthread_mutex_lock (&shared_mutex),
+                       ENOTRECOVERABLE);
+    pthread_mutex_destroy (&shared_mutex);
+
+    pthread_mutexattr_destroy (&attr);
+    return failures;
+  }
+
+  int
+  test_prioceiling (void)
+  {
+    int failures = 0;
+    pthread_mutexattr_t attr;
+    int v = -1;
+    const int ceiling = static_cast<int> (rtos::thread::priority::high);
+
+    pthread_mutexattr_init (&attr);
+    failures += check ("attr getprioceiling",
+                       pthread_mutexattr_getprioceiling (&attr, &v), 0);
+    failures += check ("default ceiling", v,
+                       static_cast<int> (rtos::thread::priority::highest));
+    failures
+        += check ("attr setprioceiling, too low",
+                  pthread_mutexattr_setprioceiling (
+                      &attr, static_cast<int> (rtos::thread::priority::idle)),
+                  EINVAL);
+    failures
+        += check ("attr setprioceiling, too high",
+                  pthread_mutexattr_setprioceiling (
+                      &attr, static_cast<int> (rtos::thread::priority::isr)),
+                  EINVAL);
+    failures += check ("attr setprioceiling",
+                       pthread_mutexattr_setprioceiling (&attr, ceiling), 0);
+    pthread_mutexattr_getprioceiling (&attr, &v);
+    failures += check ("ceiling set", v, ceiling);
+
+    // A mutex without the protect protocol has no ceiling.
+    pthread_mutex_init (&shared_mutex, &attr);
+    failures
+        += check ("getprioceiling, not protect",
+                  pthread_mutex_getprioceiling (&shared_mutex, &v), EINVAL);
+    failures += check (
+        "setprioceiling, not protect",
+        pthread_mutex_setprioceiling (&shared_mutex, ceiling, nullptr),
+        EINVAL);
+    pthread_mutex_destroy (&shared_mutex);
+
+    pthread_mutexattr_setprotocol (&attr, PTHREAD_PRIO_PROTECT);
+    pthread_mutex_init (&shared_mutex, &attr);
+    failures += check ("getprioceiling",
+                       pthread_mutex_getprioceiling (&shared_mutex, &v), 0);
+    failures += check ("mutex ceiling", v, ceiling);
+
+    // The owner runs at the ceiling.
+    rtos::thread& crt = rtos::this_thread::thread ();
+    int before = static_cast<int> (crt.priority ());
+    failures += check ("lock", pthread_mutex_lock (&shared_mutex), 0);
+    failures += check ("priority boosted", static_cast<int> (crt.priority ()),
+                       ceiling);
+    failures += check ("unlock", pthread_mutex_unlock (&shared_mutex), 0);
+    failures += check ("priority restored", static_cast<int> (crt.priority ()),
+                       before);
+
+    // Change the ceiling.
+    int old = -1;
+    int other = static_cast<int> (rtos::thread::priority::realtime);
+    failures += check (
+        "setprioceiling",
+        pthread_mutex_setprioceiling (&shared_mutex, other, &old), 0);
+    failures += check ("previous ceiling", old, ceiling);
+    pthread_mutex_getprioceiling (&shared_mutex, &v);
+    failures += check ("new ceiling", v, other);
+    failures
+        += check ("setprioceiling invalid",
+                  pthread_mutex_setprioceiling (
+                      &shared_mutex,
+                      static_cast<int> (rtos::thread::priority::isr), nullptr),
+                  EINVAL);
+    pthread_mutex_setprioceiling (&shared_mutex, ceiling, nullptr);
+
+    // A thread above the ceiling cannot lock the mutex.
+    rtos::thread::attributes tattr;
+    tattr.th_priority = rtos::thread::priority::realtime;
+    shared_progress = 0;
+    {
+      rtos::thread th{ "th-posix-above", lock_result_func, nullptr, tattr };
+      th.join ();
+    }
+    failures += check ("lock above the ceiling", shared_progress, EINVAL);
+    pthread_mutex_destroy (&shared_mutex);
+
+    // The initialisation validates the ceiling of a protect mutex.
+    pthread_mutexattr_t bad = attr;
+    bad.prioceiling = 1;
+    failures += check ("init with a bad ceiling",
+                       pthread_mutex_init (&shared_mutex, &bad), EINVAL);
+
+    pthread_mutexattr_destroy (&attr);
+    return failures;
+  }
+
   int
   test_blocking (void)
   {
@@ -389,6 +564,8 @@ test_unit_posix_layer (void)
   failures += test_blocking ();
   failures += test_clocks ();
   failures += test_timedlock ();
+  failures += test_robust ();
+  failures += test_prioceiling ();
 
   if (failures != 0)
     {
