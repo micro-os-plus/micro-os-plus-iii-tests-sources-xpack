@@ -34,6 +34,8 @@
 // The headers of the layer define the standard names; the xcdl component of
 // the test depends on the one with their folder.
 #include <pthread.h>
+
+#include <cmsis-plus/posix-layer/time.h>
 #else
 // On a host, the C library defines the standard names, so they are mapped
 // to the prefixed ones, with a header which must come after all the system
@@ -50,6 +52,11 @@
 #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
 #endif // (__clang_major__ >= 20)
 #endif
+
+#if defined(__GNUC__) && !defined(__clang__) // GCC only.
+// The casts are needed where the types have other sizes (32-bit targets).
+#pragma GCC diagnostic ignored "-Wuseless-cast"
+#endif // defined(__GNUC__) && !defined(__clang__)
 
 // ----------------------------------------------------------------------------
 
@@ -234,7 +241,7 @@ namespace
     failures += check ("monotonic advances", (d >= 19 && d < 200) ? 0 : 1, 0);
 
     failures += check ("gettime invalid",
-                       clock_gettime (static_cast<clockid_t> (99), &t1) == -1
+                       clock_gettime (__posix_to_clockid (99), &t1) == -1
                            && errno == EINVAL,
                        1);
     failures += check (
@@ -918,8 +925,7 @@ namespace
     failures += check ("clock set", clk == CLOCK_MONOTONIC ? 0 : 1, 0);
     failures += check (
         "condattr_setclock invalid",
-        pthread_condattr_setclock (&attr, static_cast<clockid_t> (99)),
-        EINVAL);
+        pthread_condattr_setclock (&attr, __posix_to_clockid (99)), EINVAL);
     failures
         += check ("condattr_destroy", pthread_condattr_destroy (&attr), 0);
     failures
@@ -1038,11 +1044,10 @@ namespace
         "clockwait, monotonic",
         pthread_cond_clockwait (&cond, &mutex, CLOCK_MONOTONIC, &abstime),
         ETIMEDOUT);
-    failures
-        += check ("clockwait, invalid clock",
-                  pthread_cond_clockwait (
-                      &cond, &mutex, static_cast<clockid_t> (99), &abstime),
-                  EINVAL);
+    failures += check ("clockwait, invalid clock",
+                       pthread_cond_clockwait (
+                           &cond, &mutex, __posix_to_clockid (99), &abstime),
+                       EINVAL);
     pthread_mutex_unlock (&mutex);
 
     // The clock of the attributes.
@@ -1266,8 +1271,7 @@ namespace
 
     failures += check (
         "clock_nanosleep clock",
-        clock_nanosleep (static_cast<clockid_t> (99), 0, &rq, nullptr),
-        EINVAL);
+        clock_nanosleep (__posix_to_clockid (99), 0, &rq, nullptr), EINVAL);
     failures
         += check ("clock_nanosleep flags",
                   clock_nanosleep (CLOCK_MONOTONIC, 99, &rq, nullptr), EINVAL);
@@ -1308,11 +1312,10 @@ namespace
     sev.sigev_notify_function = timer_func;
     sev.sigev_value.sival_int = 42;
 
-    failures
-        += check ("timer_create invalid clock",
-                  timer_create (static_cast<clockid_t> (99), &sev, &id) == -1
-                      && errno == EINVAL,
-                  1);
+    failures += check ("timer_create invalid clock",
+                       timer_create (__posix_to_clockid (99), &sev, &id) == -1
+                           && errno == EINVAL,
+                       1);
     failures += check ("timer_create",
                        timer_create (CLOCK_MONOTONIC, &sev, &id), 0);
 
