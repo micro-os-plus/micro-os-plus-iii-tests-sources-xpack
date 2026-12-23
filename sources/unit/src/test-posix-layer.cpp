@@ -663,6 +663,64 @@ namespace
     return failures;
   }
 
+  pthread_t early_thread{};
+  sem_t early_started;
+  int early_join_result = -1;
+
+  void*
+  early_joiner (void*)
+  {
+    sem_wait (&early_started);
+    early_join_result = pthread_join (early_thread, nullptr);
+    return nullptr;
+  }
+
+  void*
+  early_target (void*)
+  {
+    sem_post (&early_started);
+    return nullptr;
+  }
+
+  // Regression: a thread which terminated, and was joined, before
+  // pthread_create() returned was never released.
+  int
+  test_early_join (void)
+  {
+    int failures = 0;
+    int policy = 0;
+    sched_param param{};
+    pthread_getschedparam (pthread_self (), &policy, &param);
+    const int priority = param.sched_priority;
+
+    sem_init (&early_started, 0, 0);
+    pthread_attr_t attr;
+    pthread_attr_init (&attr);
+    pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED);
+
+    // The joiner is above the new thread, which is above the creator.
+    pthread_t joiner{};
+    param.sched_priority = priority + 2;
+    pthread_attr_setschedparam (&attr, &param);
+    failures
+        += check ("create the joiner",
+                  pthread_create (&joiner, &attr, early_joiner, nullptr), 0);
+    param.sched_priority = priority + 1;
+    pthread_attr_setschedparam (&attr, &param);
+    failures += check (
+        "create the joined thread",
+        pthread_create (&early_thread, &attr, early_target, nullptr), 0);
+    pthread_join (joiner, nullptr);
+
+    failures += check ("early join", early_join_result, 0);
+    failures += check ("the thread joined early is released",
+                       pthread_join (early_thread, nullptr), ESRCH);
+
+    pthread_attr_destroy (&attr);
+    sem_destroy (&early_started);
+    return failures;
+  }
+
   int
   test_threads (void)
   {
@@ -2153,6 +2211,78 @@ namespace
 
     return failures;
   }
+  // A thread which uses a key, and asks for its identifier, when told.
+  struct specific_call
+  {
+    rtos::semaphore_binary start{ 0 };
+    pthread_key_t key{};
+    int result = -1;
+    int self_is_null = 0;
+  };
+
+  void*
+  use_key_later (void* arg)
+  {
+    specific_call* call = static_cast<specific_call*> (arg);
+    call->start.wait ();
+    call->result = pthread_setspecific (call->key, call);
+    call->self_is_null = pthread_self () == pthread_t{} ? 1 : 0;
+    return nullptr;
+  }
+
+  // The other objects of the layer, all in the application memory.
+  int
+  check_no_memory_objects (void)
+  {
+    int failures = 0;
+    rtos::memory::memory_resource* resource
+        = estd::pmr::get_default_resource ();
+
+    // A thread of the layer, which has no values yet, and a thread of the
+    // core, which has no record in the layer.
+    specific_call layer_call;
+    specific_call core_call;
+    pthread_key_create (&layer_call.key, nullptr);
+    core_call.key = layer_call.key;
+    pthread_t th{};
+    pthread_create (&th, nullptr, use_key_later, &layer_call);
+    rtos::thread_inclusive<> core{ "th-posix-core", use_key_later,
+                                   &core_call };
+
+    pthread_barrier_t barrier;
+    pthread_rwlock_t rwlock;
+    pthread_rwlock_t lazy_rwlock = PTHREAD_RWLOCK_INITIALIZER;
+
+    exhaust_memory (resource);
+    const int barrier_result = pthread_barrier_init (&barrier, nullptr, 1);
+    const int rwlock_result = pthread_rwlock_init (&rwlock, nullptr);
+    const int static_result = pthread_rwlock_rdlock (&lazy_rwlock);
+    layer_call.start.post ();
+    core_call.start.post ();
+    pthread_join (th, nullptr);
+    core.join ();
+    while (release_memory_block (resource))
+      {
+      }
+
+    failures += check ("barrier_init without memory", barrier_result, ENOMEM);
+    failures += check ("rwlock_init without memory", rwlock_result, ENOMEM);
+    failures += check ("static rwlock without memory", static_result, ENOMEM);
+    failures
+        += check ("setspecific without memory", layer_call.result, ENOMEM);
+    failures += check ("setspecific of a core thread without memory",
+                       core_call.result, ENOMEM);
+    failures += check ("self of a core thread without memory",
+                       core_call.self_is_null, 1);
+
+    failures += check ("static rwlock after the failure",
+                       pthread_rwlock_rdlock (&lazy_rwlock), 0);
+    pthread_rwlock_unlock (&lazy_rwlock);
+    pthread_rwlock_destroy (&lazy_rwlock);
+    pthread_key_delete (layer_call.key);
+
+    return failures;
+  }
 #endif // defined(OS_IS_CROSS_BUILD)
 
   int
@@ -2182,6 +2312,7 @@ namespace
     failures += check_exhaustion (rtos::memory::get_default_resource ());
     failures += check_exhaustion (estd::pmr::get_default_resource ());
     failures += check_create ("create after the exhaustion");
+    failures += check_no_memory_objects ();
 #endif // defined(OS_IS_CROSS_BUILD)
 
     return failures;
@@ -2691,6 +2822,7 @@ test_unit_posix_layer (void)
   failures += test_prioceiling ();
   failures += test_thread_attributes ();
   failures += test_threads ();
+  failures += test_early_join ();
   failures += test_once ();
   failures += test_cond_attributes ();
   failures += test_cond ();
