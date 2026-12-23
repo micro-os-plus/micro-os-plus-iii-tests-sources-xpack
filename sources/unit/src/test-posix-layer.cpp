@@ -84,6 +84,17 @@ namespace
     return nullptr;
   }
 
+  // Locks the shared mutex, and releases it after 300 ms.
+  void*
+  hold_func (void*)
+  {
+    pthread_mutex_lock (&shared_mutex);
+    shared_progress = 1;
+    rtos::sysclock.sleep_for (300);
+    pthread_mutex_unlock (&shared_mutex);
+    return nullptr;
+  }
+
   int
   test_attributes (void)
   {
@@ -190,6 +201,156 @@ namespace
     return failures;
   }
 
+  // The difference between two times, in milliseconds.
+  long
+  diff_ms (const timespec& a, const timespec& b)
+  {
+    return static_cast<long> ((a.tv_sec - b.tv_sec) * 1000
+                              + (a.tv_nsec - b.tv_nsec) / 1000000);
+  }
+
+  int
+  test_clocks (void)
+  {
+    int failures = 0;
+    timespec t1;
+    timespec t2;
+    timespec res;
+
+    failures += check ("gettime monotonic",
+                       clock_gettime (CLOCK_MONOTONIC, &t1), 0);
+    failures += check ("getres", clock_getres (CLOCK_MONOTONIC, &res), 0);
+    failures += check ("resolution is positive",
+                       (res.tv_sec > 0 || res.tv_nsec > 0) ? 0 : 1, 0);
+    rtos::sysclock.sleep_for (20);
+    clock_gettime (CLOCK_MONOTONIC, &t2);
+    long d = diff_ms (t2, t1);
+    failures += check ("monotonic advances", (d >= 19 && d < 200) ? 0 : 1, 0);
+
+    failures += check ("gettime invalid",
+                       clock_gettime (static_cast<clockid_t> (99), &t1) == -1
+                           && errno == EINVAL,
+                       1);
+    failures += check (
+        "settime monotonic",
+        clock_settime (CLOCK_MONOTONIC, &t1) == -1 && errno == EINVAL, 1);
+
+    // Set the time of the day, and read it back.
+    timespec set = { 1000000, 500000000 };
+    failures
+        += check ("settime realtime", clock_settime (CLOCK_REALTIME, &set), 0);
+    clock_gettime (CLOCK_REALTIME, &t1);
+    failures
+        += check ("realtime seconds",
+                  (t1.tv_sec == 1000000 || t1.tv_sec == 1000001) ? 0 : 1, 0);
+    timespec bad = { 1, 1000000000 };
+    failures += check (
+        "settime invalid nsec",
+        clock_settime (CLOCK_REALTIME, &bad) == -1 && errno == EINVAL, 1);
+    return failures;
+  }
+
+  // Add milliseconds to a time.
+  void
+  add_ms (timespec& t, long ms)
+  {
+    t.tv_sec += ms / 1000;
+    t.tv_nsec += (ms % 1000) * 1000000;
+    if (t.tv_nsec >= 1000000000)
+      {
+        t.tv_nsec -= 1000000000;
+        ++t.tv_sec;
+      }
+  }
+
+  // Wait until the holder thread owns the shared mutex.
+  void
+  wait_holder (void)
+  {
+    while (shared_progress != 1)
+      {
+        rtos::sysclock.sleep_for (1);
+      }
+  }
+
+  int
+  test_timedlock (void)
+  {
+    int failures = 0;
+    timespec now;
+    timespec abstime;
+    timespec after;
+
+    pthread_mutex_init (&shared_mutex, nullptr);
+
+    // Not locked: succeeds at once, even with a deadline in the past.
+    abstime.tv_sec = 0;
+    abstime.tv_nsec = 0;
+    failures += check ("timedlock, free, past deadline",
+                       pthread_mutex_timedlock (&shared_mutex, &abstime), 0);
+    pthread_mutex_unlock (&shared_mutex);
+
+    // Above the current thread, so that it runs at once.
+    rtos::thread::attributes attr;
+    attr.th_priority = rtos::thread::priority::above_normal;
+
+    // A mutex held by another thread for 300 ms.
+    shared_progress = 0;
+    rtos::thread th{ "th-posix-hold", hold_func, nullptr, attr };
+    wait_holder ();
+
+    clock_gettime (CLOCK_REALTIME, &now);
+    abstime = now;
+    add_ms (abstime, 20);
+    failures += check ("timedlock times out",
+                       pthread_mutex_timedlock (&shared_mutex, &abstime),
+                       ETIMEDOUT);
+    clock_gettime (CLOCK_REALTIME, &after);
+    failures += check ("not earlier than the deadline",
+                       diff_ms (after, abstime) >= 0 ? 0 : 1, 0);
+    failures += check ("not much later than the deadline",
+                       diff_ms (after, abstime) < 100 ? 0 : 1, 0);
+
+    // The holder releases the mutex before this deadline.
+    clock_gettime (CLOCK_REALTIME, &now);
+    abstime = now;
+    add_ms (abstime, 5000);
+    failures += check ("timedlock succeeds before the deadline",
+                       pthread_mutex_timedlock (&shared_mutex, &abstime), 0);
+    clock_gettime (CLOCK_REALTIME, &after);
+    failures += check ("waited for the holder",
+                       diff_ms (after, now) >= 100 ? 0 : 1, 0);
+    pthread_mutex_unlock (&shared_mutex);
+    th.join ();
+
+    // An invalid deadline, with the mutex locked by another thread.
+    shared_progress = 0;
+    rtos::thread th2{ "th-posix-hold2", hold_func, nullptr, attr };
+    wait_holder ();
+    abstime.tv_sec = 1;
+    abstime.tv_nsec = -1;
+    failures
+        += check ("timedlock, invalid deadline",
+                  pthread_mutex_timedlock (&shared_mutex, &abstime), EINVAL);
+    th2.join ();
+
+    // The monotonic clock.
+    shared_progress = 0;
+    rtos::thread th3{ "th-posix-hold3", hold_func, nullptr, attr };
+    wait_holder ();
+    clock_gettime (CLOCK_MONOTONIC, &now);
+    abstime = now;
+    add_ms (abstime, 20);
+    failures += check (
+        "clocklock, monotonic, times out",
+        pthread_mutex_clocklock (&shared_mutex, CLOCK_MONOTONIC, &abstime),
+        ETIMEDOUT);
+    th3.join ();
+
+    pthread_mutex_destroy (&shared_mutex);
+    return failures;
+  }
+
   int
   test_blocking (void)
   {
@@ -226,6 +387,8 @@ test_unit_posix_layer (void)
   failures += test_types ();
   failures += test_static ();
   failures += test_blocking ();
+  failures += test_clocks ();
+  failures += test_timedlock ();
 
   if (failures != 0)
     {
