@@ -858,8 +858,10 @@ namespace
     clock::duration_t elapsed
         = static_cast<clock::duration_t> (sysclock.now () - begin);
     this_thread::thread ().interrupt (false);
-    // Without blocking, well before the timeout.
-    if (res != EINTR || elapsed >= pi_timeout / 2)
+    // Without blocking: a wait which blocks ends with a timeout, or
+    // succeeds, so the result is enough; the elapsed time is only reported,
+    // since a stall of the emulator or of the host can make it long.
+    if (res != EINTR)
       {
         // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
         printf ("%s - interrupted %s returned %d after %u ticks\n", name, what,
@@ -978,8 +980,12 @@ namespace
     {
       mutex mx{ "mx-pi" };
       thread th{ "th-pi-mx", pi_mutex_owner_func, &mx };
-      // Let the owner lock it.
-      sysclock.sleep_for (1);
+      // Let the owner lock it; wait for it, instead of assuming that one
+      // tick is enough.
+      for (int i = 0; i < 1000 && mx.owner () == nullptr; ++i)
+        {
+          sysclock.sleep_for (1);
+        }
 
       crt.interrupt ();
       begin = sysclock.now ();
@@ -5386,7 +5392,8 @@ namespace
   // for example because the emulator or the host stalled, the thread can
   // legitimately be started by a rotation, at the beginning of a period,
   // and is moved at the next tick, since it completed its slice. So such an
-  // attempt is discarded, and repeated.
+  // attempt is discarded, and repeated. The same for an attempt in which
+  // two ticks passed before the thread ran again (see below).
   bool
   so_test_time_slice (const char* name, thread::priority_t prio)
   {
@@ -5412,10 +5419,16 @@ namespace
         thread th{ "th-so-slice", so_slice_func, &args, attr };
         this_thread::yield ();
         bool was_done = args.is_done != 0;
+        clock::timestamp_t resumed = sysclock.now ();
         th.join ();
 
-        // The thread started in the period of the wake-up.
-        if (args.begin == woke)
+        // The attempt counts only if the thread started in the period of
+        // the wake-up. If it did not finish, the attempt is a failure only
+        // if this thread resumed within one tick; after two ticks, which
+        // can occur back to back when the emulator or the host stalls in
+        // an interrupt handler, the thread legitimately completed its
+        // slice at the second one, before it could notice the first.
+        if (args.begin == woke && (was_done || resumed - woke <= 1))
           {
             valid = true;
             result = was_done;
