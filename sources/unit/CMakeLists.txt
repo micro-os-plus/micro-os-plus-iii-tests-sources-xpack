@@ -72,6 +72,7 @@ target_include_directories (test-unit-public-interface INTERFACE "include")
 target_link_libraries (
   test-unit-public-interface
   INTERFACE "micro-os-plus-iii-rtos-public-interface"
+            "micro-os-plus-iii-rtos-posix-layer-standard-public-interface"
 )
 
 # The private part: the sources, and the definitions used only to compile
@@ -95,7 +96,10 @@ target_link_libraries (
                                 test-unit-private-interface
 )
 
-target_link_libraries (test-unit-interface INTERFACE "micro-os-plus::iii-rtos")
+target_link_libraries (
+  test-unit-interface INTERFACE "micro-os-plus::iii-rtos"
+                                "micro-os-plus::iii-rtos-posix-layer-standard"
+)
 
 if (COMMAND xpack_display_target_lists)
   xpack_display_target_lists (test-unit-public-interface)

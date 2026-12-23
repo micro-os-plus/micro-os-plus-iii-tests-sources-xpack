@@ -20,7 +20,8 @@
         "src/test-rtos.cpp"
       ],
       "dependencies": [
-        "micro-os-plus.iii.rtos"
+        "micro-os-plus.iii.rtos",
+        "micro-os-plus.iii.rtos.posix-layer-standard"
       ]
     }
   ]

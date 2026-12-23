@@ -24,9 +24,16 @@
 
 #include <test-unit.h>
 
-// The standard names are mapped to the prefixed ones, so this header
-// must come after all the system headers.
+#if defined(OS_IS_CROSS_BUILD)
+// The headers of the layer define the standard names; the xcdl component of
+// the test depends on the one with their folder.
+#include <pthread.h>
+#else
+// On a host, the C library defines the standard names, so they are mapped
+// to the prefixed ones, with a header which must come after all the system
+// headers.
 #include <cmsis-plus/posix-layer/redefinitions.h>
+#endif
 
 // ----------------------------------------------------------------------------
 
