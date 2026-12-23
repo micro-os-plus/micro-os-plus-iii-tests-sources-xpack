@@ -5352,16 +5352,27 @@ namespace
     return true;
   }
 
+  struct so_slice_args
+  {
+    // The tick when the thread started to run.
+    clock::timestamp_t volatile begin;
+    // Not a bool, to avoid the padding of the structure.
+    clock::timestamp_t volatile is_done;
+  };
+
   void*
   so_slice_func (void* args)
   {
+    so_slice_args* a = static_cast<so_slice_args*> (args);
+
     // Run across one tick, without waiting.
     clock::timestamp_t begin = sysclock.now ();
+    a->begin = begin;
     while (sysclock.now () == begin)
       {
         __asm__ volatile ("" ::: "memory");
       }
-    *static_cast<bool volatile*> (args) = true;
+    a->is_done = 1;
     return nullptr;
   }
 
@@ -5369,28 +5380,60 @@ namespace
   // running thread (1) at the next tick, but runs until the end of the
   // following period; otherwise a thread which just started could be moved
   // at once.
+  //
+  // The test is valid only if the thread starts in the same tick period as
+  // the one in which the test thread woke up. If a tick occurs before that,
+  // for example because the emulator or the host stalled, the thread can
+  // legitimately be started by a rotation, at the beginning of a period,
+  // and is moved at the next tick, since it completed its slice. So such an
+  // attempt is discarded, and repeated.
   bool
   so_test_time_slice (const char* name, thread::priority_t prio)
   {
-    bool volatile is_done = false;
+    constexpr int max_attempts = 20;
 
     bool was_preemptive = scheduler::preemptive (true);
+    bool result = false;
+    bool valid = false;
 
-    // This thread does not run at the next tick, so it does not own the
-    // time slice.
-    sysclock.sleep_for (1);
+    for (int attempt = 0; attempt < max_attempts && !valid; ++attempt)
+      {
+        so_slice_args args;
+        args.begin = 0;
+        args.is_done = 0;
 
-    thread::attributes attr;
-    attr.th_priority = prio;
-    thread th{ "th-so-slice", so_slice_func, const_cast<bool*> (&is_done),
-               attr };
-    this_thread::yield ();
-    bool was_done = is_done;
-    th.join ();
+        // This thread does not run at the next tick, so it does not own
+        // the time slice.
+        sysclock.sleep_for (1);
+        clock::timestamp_t woke = sysclock.now ();
+
+        thread::attributes attr;
+        attr.th_priority = prio;
+        thread th{ "th-so-slice", so_slice_func, &args, attr };
+        this_thread::yield ();
+        bool was_done = args.is_done != 0;
+        th.join ();
+
+        // The thread started in the period of the wake-up.
+        if (args.begin == woke)
+          {
+            valid = true;
+            result = was_done;
+          }
+      }
 
     scheduler::preemptive (was_preemptive);
 
-    if (!was_done)
+    if (!valid)
+      {
+        // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
+        printf ("%s - time slice: no attempt started in the tick of the "
+                "wake-up\n",
+                name);
+        return false;
+      }
+
+    if (!result)
       {
         // #pragma clang diagnostic ignored "-Wunsafe-buffer-usage-in-libc-call"
         printf ("%s - time slice: a thread which just started was moved at "
