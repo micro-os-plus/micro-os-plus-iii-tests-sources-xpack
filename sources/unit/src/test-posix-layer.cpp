@@ -22,6 +22,7 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include <sched.h>
 #include <semaphore.h>
@@ -1681,6 +1682,328 @@ namespace
         += check ("spin_lock destroyed", pthread_spin_lock (&lock), EINVAL);
     return failures;
   }
+
+  // --------------------------------------------------------------------------
+
+  sem_t cancel_sem;
+  pthread_mutex_t cancel_mutex;
+  pthread_cond_t cancel_cond;
+  volatile int cancel_stage = 0;
+  volatile int cancel_handlers = 0;
+  volatile int cancel_unlock_res = -1;
+  char cancel_log[16];
+  volatile int cancel_log_len = 0;
+
+  void
+  log_char (char c)
+  {
+    if (cancel_log_len < 15)
+      {
+        cancel_log[cancel_log_len] = c;
+        cancel_log_len = cancel_log_len + 1;
+        cancel_log[cancel_log_len] = '\0';
+      }
+  }
+
+  void
+  count_handler (void*)
+  {
+    cancel_handlers = cancel_handlers + 1;
+  }
+
+  void
+  log_handler (void* arg)
+  {
+    log_char (static_cast<char> (reinterpret_cast<long> (arg)));
+  }
+
+  // Unlocks the mutex which the condition wait re-locked.
+  void
+  unlock_handler (void*)
+  {
+    cancel_handlers = cancel_handlers + 1;
+    cancel_unlock_res = pthread_mutex_unlock (&cancel_mutex);
+  }
+
+  void
+  key_log_destructor (void*)
+  {
+    log_char ('D');
+  }
+
+  pthread_key_t cancel_key;
+  int cancel_marker = 0;
+
+  // Waits in sem_wait(), with a handler.
+  void*
+  cancel_sem_thread (void*)
+  {
+    pthread_cleanup_push (count_handler, nullptr);
+    cancel_stage = 1;
+    sem_wait (&cancel_sem);
+    cancel_stage = 2; // Must not be reached.
+    pthread_cleanup_pop (0);
+    return nullptr;
+  }
+
+  // Waits in pthread_cond_wait(), with the mutex locked.
+  void*
+  cancel_cond_thread (void*)
+  {
+    pthread_mutex_lock (&cancel_mutex);
+    pthread_cleanup_push (unlock_handler, nullptr);
+    cancel_stage = 1;
+    pthread_cond_wait (&cancel_cond, &cancel_mutex);
+    cancel_stage = 2; // Must not be reached.
+    pthread_cleanup_pop (1);
+    return nullptr;
+  }
+
+  // Sleeps for a long time.
+  void*
+  cancel_sleep_thread (void* arg)
+  {
+    timespec rq = { 5, 0 };
+    cancel_stage = 1;
+    if (arg == nullptr)
+      {
+        nanosleep (&rq, nullptr);
+      }
+    else
+      {
+        clock_nanosleep (CLOCK_MONOTONIC, 0, &rq, nullptr);
+      }
+    cancel_stage = 2; // Must not be reached.
+    return nullptr;
+  }
+
+  pthread_t join_target;
+
+  // Joins the thread which waits for the semaphore.
+  void*
+  cancel_join_thread (void*)
+  {
+    cancel_stage = 1;
+    pthread_join (join_target, nullptr);
+    cancel_stage = 2; // Must not be reached.
+    return nullptr;
+  }
+
+  // Disables the cancellation, waits, enables it, and tests.
+  void*
+  cancel_disabled_thread (void*)
+  {
+    int old = -1;
+    pthread_setcancelstate (PTHREAD_CANCEL_DISABLE, &old);
+    cancel_stage = 1;
+    timespec abstime;
+    clock_gettime (CLOCK_REALTIME, &abstime);
+    add_ms (abstime, 60);
+    // Times out, since the cancellation does not interrupt it.
+    int res = sem_timedwait (&cancel_sem, &abstime);
+    cancel_stage = (res == -1 && errno == ETIMEDOUT) ? 2 : -1;
+    pthread_testcancel ();
+    cancel_stage = 3; // Disabled: reached.
+    pthread_setcancelstate (PTHREAD_CANCEL_ENABLE, &old);
+    pthread_testcancel ();
+    cancel_stage = 4; // Must not be reached.
+    return nullptr;
+  }
+
+  // Exits with handlers pushed, and a key with a destructor.
+  void*
+  cancel_exit_thread (void*)
+  {
+    pthread_setspecific (cancel_key, &cancel_marker);
+    pthread_cleanup_push (log_handler, reinterpret_cast<void*> ('1'));
+    pthread_cleanup_push (log_handler, reinterpret_cast<void*> ('2'));
+    pthread_exit (&cancel_marker);
+    pthread_cleanup_pop (0);
+    pthread_cleanup_pop (0);
+    return nullptr;
+  }
+
+  void
+  wait_stage (int stage)
+  {
+    while (cancel_stage != stage)
+      {
+        rtos::sysclock.sleep_for (1);
+      }
+    // Let the thread block.
+    rtos::sysclock.sleep_for (10);
+  }
+
+  int
+  test_cancellation (void)
+  {
+    int failures = 0;
+    pthread_t th;
+    void* res = nullptr;
+
+    // The handlers, in the same thread.
+    cancel_handlers = 0;
+    cancel_log_len = 0;
+    pthread_cleanup_push (count_handler, nullptr);
+    pthread_cleanup_pop (0);
+    failures += check ("popped, not executed", cancel_handlers, 0);
+    pthread_cleanup_push (count_handler, nullptr);
+    pthread_cleanup_pop (1);
+    failures += check ("popped, executed", cancel_handlers, 1);
+    pthread_cleanup_push (log_handler, reinterpret_cast<void*> ('a'));
+    pthread_cleanup_push (log_handler, reinterpret_cast<void*> ('b'));
+    pthread_cleanup_pop (1);
+    pthread_cleanup_pop (1);
+    failures += check ("nested order", strcmp (cancel_log, "ba"), 0);
+
+    // pthread_exit() calls the handlers, then the destructors.
+    cancel_log_len = 0;
+    pthread_key_create (&cancel_key, key_log_destructor);
+    pthread_create (&th, nullptr, cancel_exit_thread, nullptr);
+    pthread_join (th, &res);
+    failures += check ("exit value", res == &cancel_marker ? 0 : 1, 0);
+    failures
+        += check ("handlers then destructors", strcmp (cancel_log, "21D"), 0);
+    pthread_key_delete (cancel_key);
+
+    // The functions.
+    int old = -1;
+    failures
+        += check ("setcancelstate",
+                  pthread_setcancelstate (PTHREAD_CANCEL_DISABLE, &old), 0);
+    failures += check ("default state", old, PTHREAD_CANCEL_ENABLE);
+    pthread_setcancelstate (PTHREAD_CANCEL_ENABLE, &old);
+    failures += check ("previous state", old, PTHREAD_CANCEL_DISABLE);
+    failures += check ("invalid state", pthread_setcancelstate (99, nullptr),
+                       EINVAL);
+    failures
+        += check ("setcanceltype",
+                  pthread_setcanceltype (PTHREAD_CANCEL_DEFERRED, &old), 0);
+    failures += check ("default type", old, PTHREAD_CANCEL_DEFERRED);
+    failures += check (
+        "asynchronous type",
+        pthread_setcanceltype (PTHREAD_CANCEL_ASYNCHRONOUS, nullptr), ENOTSUP);
+    failures
+        += check ("invalid type", pthread_setcanceltype (99, nullptr), EINVAL);
+    failures += check ("cancel main thread", pthread_cancel (pthread_self ()),
+                       ENOTSUP);
+    failures += check ("cancel unknown thread", pthread_cancel (0), ESRCH);
+    pthread_testcancel (); // Nothing pending.
+
+    // sem_wait().
+    sem_init (&cancel_sem, 0, 0);
+    cancel_stage = 0;
+    cancel_handlers = 0;
+    pthread_create (&th, nullptr, cancel_sem_thread, nullptr);
+    wait_stage (1);
+    failures += check ("cancel", pthread_cancel (th), 0);
+    failures += check ("join", pthread_join (th, &res), 0);
+    failures += check ("cancelled value", res == PTHREAD_CANCELED ? 0 : 1, 0);
+    failures += check ("sem_wait cancelled", cancel_stage, 1);
+    failures += check ("handler of sem_wait", cancel_handlers, 1);
+    sem_destroy (&cancel_sem);
+
+    // pthread_cond_wait(), the handler runs with the mutex locked.
+    pthread_mutex_init (&cancel_mutex, nullptr);
+    pthread_cond_init (&cancel_cond, nullptr);
+    cancel_stage = 0;
+    cancel_handlers = 0;
+    cancel_unlock_res = -1;
+    pthread_create (&th, nullptr, cancel_cond_thread, nullptr);
+    wait_stage (1);
+    pthread_cancel (th);
+    pthread_join (th, &res);
+    failures += check ("cond cancelled", res == PTHREAD_CANCELED ? 0 : 1, 0);
+    failures += check ("cond_wait cancelled", cancel_stage, 1);
+    failures += check ("handler of cond_wait", cancel_handlers, 1);
+    failures += check ("mutex locked in the handler", cancel_unlock_res, 0);
+    pthread_cond_destroy (&cancel_cond);
+    pthread_mutex_destroy (&cancel_mutex);
+
+    // nanosleep() and clock_nanosleep().
+    for (int k = 0; k < 2; ++k)
+      {
+        cancel_stage = 0;
+        timespec t1;
+        timespec t2;
+        clock_gettime (CLOCK_MONOTONIC, &t1);
+        pthread_create (&th, nullptr, cancel_sleep_thread,
+                        k == 0 ? nullptr : &cancel_marker);
+        wait_stage (1);
+        pthread_cancel (th);
+        pthread_join (th, &res);
+        clock_gettime (CLOCK_MONOTONIC, &t2);
+        failures
+            += check ("sleep cancelled", res == PTHREAD_CANCELED ? 0 : 1, 0);
+        failures += check ("sleep ended early", cancel_stage, 1);
+        failures += check ("sleep took less than 2 s",
+                           diff_ms (t2, t1) < 2000 ? 0 : 1, 0);
+      }
+
+    // pthread_join().
+    sem_init (&cancel_sem, 0, 0);
+    cancel_stage = 0;
+    cancel_handlers = 0;
+    pthread_create (&join_target, nullptr, cancel_sem_thread, nullptr);
+    wait_stage (1);
+    pthread_t joiner;
+    cancel_stage = 0;
+    pthread_create (&joiner, nullptr, cancel_join_thread, nullptr);
+    wait_stage (1);
+    pthread_cancel (joiner);
+    pthread_join (joiner, &res);
+    failures += check ("joiner cancelled", res == PTHREAD_CANCELED ? 0 : 1, 0);
+    failures += check ("join cancelled", cancel_stage, 1);
+    failures += check ("target not cancelled", cancel_handlers, 0);
+    sem_post (&cancel_sem);
+    failures
+        += check ("target can be joined", pthread_join (join_target, &res), 0);
+    sem_destroy (&cancel_sem);
+
+    // A disabled cancellation does not interrupt, and stays pending.
+    sem_init (&cancel_sem, 0, 0);
+    cancel_stage = 0;
+    pthread_create (&th, nullptr, cancel_disabled_thread, nullptr);
+    wait_stage (1);
+    pthread_cancel (th);
+    pthread_join (th, &res);
+    failures += check ("disabled: the wait timed out", cancel_stage, 3);
+    failures += check ("disabled: cancelled when enabled",
+                       res == PTHREAD_CANCELED ? 0 : 1, 0);
+    sem_destroy (&cancel_sem);
+
+    // A thread interrupted before it waits does not wait: the wait of the
+    // condition variable returns at once, with the mutex locked.
+    {
+      pthread_mutex_t m;
+      pthread_cond_t c;
+      pthread_mutex_init (&m, nullptr);
+      pthread_cond_init (&c, nullptr);
+      pthread_mutex_lock (&m);
+
+      timespec t0;
+      timespec t1;
+      clock_gettime (CLOCK_MONOTONIC, &t0);
+      rtos::this_thread::thread ().interrupt (true);
+      pthread_cond_wait (&c, &m);
+      failures += check ("interrupted before cond_wait, mutex locked",
+                         pthread_mutex_trylock (&m), EBUSY);
+
+      timespec dl;
+      clock_gettime (CLOCK_REALTIME, &dl);
+      dl.tv_sec += 5;
+      int res_tw = pthread_cond_timedwait (&c, &m, &dl);
+      failures += check ("interrupted before cond_timedwait", res_tw, 0);
+      rtos::this_thread::thread ().interrupt (false);
+      clock_gettime (CLOCK_MONOTONIC, &t1);
+      failures += check ("no wait", (t1.tv_sec - t0.tv_sec) < 2 ? 0 : 1, 0);
+
+      pthread_mutex_unlock (&m);
+      pthread_cond_destroy (&c);
+      pthread_mutex_destroy (&m);
+    }
+    return failures;
+  }
 } // namespace
 
 // ----------------------------------------------------------------------------
@@ -1713,6 +2036,7 @@ test_unit_posix_layer (void)
   failures += test_barriers ();
   failures += test_rwlocks ();
   failures += test_spinlocks ();
+  failures += test_cancellation ();
 
   if (failures != 0)
     {
