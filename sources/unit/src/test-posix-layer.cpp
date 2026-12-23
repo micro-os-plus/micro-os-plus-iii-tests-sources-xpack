@@ -24,6 +24,9 @@
 #include <cstdlib>
 
 #include <sched.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <time.h>
 
 #include <test-unit.h>
 
@@ -1106,6 +1109,575 @@ namespace
     failures += check ("destroy", pthread_mutex_destroy (&shared_mutex), 0);
     return failures;
   }
+
+  // --------------------------------------------------------------------------
+
+  sem_t shared_sem;
+  volatile int sem_progress = 0;
+
+  // Waits for the shared semaphore.
+  void*
+  sem_waiter (void*)
+  {
+    sem_progress = 1;
+    int res = sem_wait (&shared_sem);
+    sem_progress = (res == 0) ? 2 : -1;
+    return nullptr;
+  }
+
+  int
+  test_semaphores (void)
+  {
+    int failures = 0;
+    sem_t sem;
+    int v = -1;
+
+    failures += check ("sem_init", sem_init (&sem, 0, 1), 0);
+    failures += check ("sem_getvalue", sem_getvalue (&sem, &v), 0);
+    failures += check ("initial value", v, 1);
+    failures += check ("sem_trywait", sem_trywait (&sem), 0);
+    failures += check ("sem_trywait empty",
+                       sem_trywait (&sem) == -1 && errno == EAGAIN, 1);
+    failures += check ("sem_post", sem_post (&sem), 0);
+    failures += check ("sem_wait", sem_wait (&sem), 0);
+
+    timespec abstime;
+    clock_gettime (CLOCK_REALTIME, &abstime);
+    add_ms (abstime, 30);
+    timespec t1;
+    timespec t2;
+    clock_gettime (CLOCK_MONOTONIC, &t1);
+    failures += check (
+        "sem_timedwait times out",
+        sem_timedwait (&sem, &abstime) == -1 && errno == ETIMEDOUT, 1);
+    clock_gettime (CLOCK_MONOTONIC, &t2);
+    failures
+        += check ("sem_timedwait waited", diff_ms (t2, t1) >= 25 ? 0 : 1, 0);
+
+    clock_gettime (CLOCK_MONOTONIC, &abstime);
+    add_ms (abstime, 20);
+    failures += check ("sem_clockwait times out",
+                       sem_clockwait (&sem, CLOCK_MONOTONIC, &abstime) == -1
+                           && errno == ETIMEDOUT,
+                       1);
+    abstime.tv_nsec = -1;
+    failures
+        += check ("sem_timedwait invalid",
+                  sem_timedwait (&sem, &abstime) == -1 && errno == EINVAL, 1);
+    failures += check ("sem_destroy", sem_destroy (&sem), 0);
+    failures += check ("sem_post destroyed",
+                       sem_post (&sem) == -1 && errno == EINVAL, 1);
+
+    failures += check ("sem_init pshared",
+                       sem_init (&sem, 1, 0) == -1 && errno == ENOSYS, 1);
+    failures += check ("sem_init too large",
+                       sem_init (&sem, 0, 40000) == -1 && errno == EINVAL, 1);
+
+    sem_init (&sem, 0, SEM_VALUE_MAX);
+    failures += check ("sem_post at the maximum",
+                       sem_post (&sem) == -1 && errno == EOVERFLOW, 1);
+    sem_destroy (&sem);
+
+    // A thread blocked in sem_wait().
+    sem_init (&shared_sem, 0, 0);
+    sem_progress = 0;
+    pthread_t th;
+    pthread_create (&th, nullptr, sem_waiter, nullptr);
+    while (sem_progress == 0)
+      {
+        rtos::sysclock.sleep_for (1);
+      }
+    rtos::sysclock.sleep_for (10);
+    failures += check ("waiter blocked", sem_progress, 1);
+    sem_post (&shared_sem);
+    pthread_join (th, nullptr);
+    failures += check ("waiter woken", sem_progress, 2);
+    sem_destroy (&shared_sem);
+    return failures;
+  }
+
+  int
+  test_sched (void)
+  {
+    int failures = 0;
+
+    failures += check ("sched_yield", sched_yield (), 0);
+    int max = sched_get_priority_max (SCHED_FIFO);
+    int min = sched_get_priority_min (SCHED_FIFO);
+    failures += check ("priority range", max > min ? 0 : 1, 0);
+    failures += check ("priority range of RR",
+                       sched_get_priority_max (SCHED_RR) == max ? 0 : 1, 0);
+    failures
+        += check ("invalid policy max",
+                  sched_get_priority_max (99) == -1 && errno == EINVAL, 1);
+    failures
+        += check ("invalid policy min",
+                  sched_get_priority_min (99) == -1 && errno == EINVAL, 1);
+
+    timespec interval;
+    failures += check ("sched_rr_get_interval",
+                       sched_rr_get_interval (0, &interval), 0);
+    failures
+        += check ("interval is positive",
+                  (interval.tv_sec > 0 || interval.tv_nsec > 0) ? 0 : 1, 0);
+    return failures;
+  }
+
+  int
+  test_sleep (void)
+  {
+    int failures = 0;
+    timespec t1;
+    timespec t2;
+    timespec rq = { 0, 20000000 };
+    timespec zero = { 0, 0 };
+
+    clock_gettime (CLOCK_MONOTONIC, &t1);
+    failures += check ("nanosleep", nanosleep (&rq, nullptr), 0);
+    clock_gettime (CLOCK_MONOTONIC, &t2);
+    long d = diff_ms (t2, t1);
+    failures += check ("nanosleep duration", (d >= 20 && d < 200) ? 0 : 1, 0);
+
+    failures += check ("nanosleep zero", nanosleep (&zero, nullptr), 0);
+    timespec bad = { 0, 1000000000 };
+    failures += check ("nanosleep invalid",
+                       nanosleep (&bad, nullptr) == -1 && errno == EINVAL, 1);
+    bad = { -1, 0 };
+    failures += check ("nanosleep negative",
+                       nanosleep (&bad, nullptr) == -1 && errno == EINVAL, 1);
+
+    clock_gettime (CLOCK_MONOTONIC, &t1);
+    failures += check ("clock_nanosleep relative",
+                       clock_nanosleep (CLOCK_MONOTONIC, 0, &rq, nullptr), 0);
+    clock_gettime (CLOCK_MONOTONIC, &t2);
+    d = diff_ms (t2, t1);
+    failures += check ("relative duration", (d >= 20 && d < 200) ? 0 : 1, 0);
+
+    clock_gettime (CLOCK_MONOTONIC, &t1);
+    timespec abstime = t1;
+    add_ms (abstime, 20);
+    failures += check (
+        "clock_nanosleep absolute",
+        clock_nanosleep (CLOCK_MONOTONIC, TIMER_ABSTIME, &abstime, nullptr),
+        0);
+    clock_gettime (CLOCK_MONOTONIC, &t2);
+    d = diff_ms (t2, t1);
+    failures += check ("absolute duration", (d >= 19 && d < 200) ? 0 : 1, 0);
+
+    failures += check (
+        "clock_nanosleep clock",
+        clock_nanosleep (static_cast<clockid_t> (99), 0, &rq, nullptr),
+        EINVAL);
+    failures
+        += check ("clock_nanosleep flags",
+                  clock_nanosleep (CLOCK_MONOTONIC, 99, &rq, nullptr), EINVAL);
+    return failures;
+  }
+
+  // --------------------------------------------------------------------------
+
+  volatile int timer_count = 0;
+  volatile int timer_value = 0;
+
+  // Called by the notification thread of the layer.
+  void
+  timer_func (sigval value)
+  {
+    timer_value = value.sival_int;
+    timer_count = timer_count + 1;
+  }
+
+  // Wait up to 1 s for the counter to reach a value.
+  bool
+  wait_timer_count (int n)
+  {
+    for (int i = 0; i < 1000 && timer_count < n; ++i)
+      {
+        rtos::sysclock.sleep_for (1);
+      }
+    return timer_count >= n;
+  }
+
+  int
+  test_timers (void)
+  {
+    int failures = 0;
+    timer_t id;
+    sigevent sev = {};
+    sev.sigev_notify = SIGEV_THREAD;
+    sev.sigev_notify_function = timer_func;
+    sev.sigev_value.sival_int = 42;
+
+    failures
+        += check ("timer_create invalid clock",
+                  timer_create (static_cast<clockid_t> (99), &sev, &id) == -1
+                      && errno == EINVAL,
+                  1);
+    failures += check ("timer_create",
+                       timer_create (CLOCK_MONOTONIC, &sev, &id), 0);
+
+    itimerspec its;
+    failures += check ("timer_gettime disarmed", timer_gettime (id, &its), 0);
+    failures += check (
+        "disarmed value",
+        (its.it_value.tv_sec == 0 && its.it_value.tv_nsec == 0) ? 0 : 1, 0);
+
+    // One shot, after 20 ms.
+    its.it_value = { 0, 20000000 };
+    its.it_interval = { 0, 0 };
+    timer_count = 0;
+    failures
+        += check ("timer_settime", timer_settime (id, 0, &its, nullptr), 0);
+    failures += check ("one shot fires", wait_timer_count (1) ? 0 : 1, 0);
+    failures += check ("value passed", timer_value, 42);
+    rtos::sysclock.sleep_for (50);
+    failures += check ("one shot fires once", timer_count, 1);
+
+    // Periodic, every 10 ms.
+    its.it_value = { 0, 10000000 };
+    its.it_interval = { 0, 10000000 };
+    timer_count = 0;
+    itimerspec old;
+    timer_settime (id, 0, &its, nullptr);
+    failures += check ("periodic fires", wait_timer_count (3) ? 0 : 1, 0);
+    failures += check ("timer_gettime periodic", timer_gettime (id, &its), 0);
+    failures += check (
+        "interval",
+        (its.it_interval.tv_sec == 0 && its.it_interval.tv_nsec >= 10000000)
+            ? 0
+            : 1,
+        0);
+
+    // Disarm, and get the old value.
+    its.it_value = { 0, 0 };
+    its.it_interval = { 0, 0 };
+    failures += check ("disarm", timer_settime (id, 0, &its, &old), 0);
+    failures += check ("old interval",
+                       old.it_interval.tv_nsec >= 10000000 ? 0 : 1, 0);
+    rtos::sysclock.sleep_for (20);
+    int stopped = timer_count;
+    rtos::sysclock.sleep_for (50);
+    failures += check ("disarmed does not fire", timer_count, stopped);
+    failures += check ("overrun", timer_getoverrun (id) >= 0 ? 0 : 1, 0);
+
+    // Absolute time.
+    timespec now;
+    clock_gettime (CLOCK_MONOTONIC, &now);
+    add_ms (now, 20);
+    its.it_value = now;
+    timer_count = 0;
+    failures += check ("timer_settime absolute",
+                       timer_settime (id, TIMER_ABSTIME, &its, nullptr), 0);
+    failures += check ("absolute fires", wait_timer_count (1) ? 0 : 1, 0);
+
+    its.it_value = { 0, -1 };
+    failures += check (
+        "timer_settime invalid",
+        timer_settime (id, 0, &its, nullptr) == -1 && errno == EINVAL, 1);
+    failures += check ("timer_delete", timer_delete (id), 0);
+    failures += check ("timer_delete again",
+                       timer_delete (id) == -1 && errno == EINVAL, 1);
+    failures += check ("timer_gettime deleted",
+                       timer_gettime (id, &its) == -1 && errno == EINVAL, 1);
+
+    // A timer without notification, deleted while armed.
+    failures += check ("timer_create none",
+                       timer_create (CLOCK_REALTIME, nullptr, &id), 0);
+    its.it_value = { 10, 0 };
+    its.it_interval = { 0, 0 };
+    timer_settime (id, 0, &its, nullptr);
+    timer_gettime (id, &its);
+    failures
+        += check ("remaining time", (its.it_value.tv_sec >= 9) ? 0 : 1, 0);
+    failures += check ("delete armed", timer_delete (id), 0);
+    return failures;
+  }
+
+  // --------------------------------------------------------------------------
+
+  pthread_key_t key1;
+  volatile int destructor_calls = 0;
+  void* volatile destructor_value = nullptr;
+
+  void
+  key_destructor (void* value)
+  {
+    destructor_calls = destructor_calls + 1;
+    destructor_value = value;
+  }
+
+  int key_marker = 0;
+
+  // Stores a value in the key, and checks it.
+  void*
+  key_thread (void*)
+  {
+    void* seen = pthread_getspecific (key1);
+    pthread_setspecific (key1, &key_marker);
+    return (seen == nullptr && pthread_getspecific (key1) == &key_marker)
+               ? &key_marker
+               : nullptr;
+  }
+
+  int
+  test_keys (void)
+  {
+    int failures = 0;
+
+    failures
+        += check ("key_create", pthread_key_create (&key1, key_destructor), 0);
+    failures += check ("initial value",
+                       pthread_getspecific (key1) == nullptr ? 0 : 1, 0);
+    failures
+        += check ("setspecific", pthread_setspecific (key1, &failures), 0);
+    failures += check ("getspecific",
+                       pthread_getspecific (key1) == &failures ? 0 : 1, 0);
+
+    // Each thread has its own value, and its destructor is called when it
+    // terminates.
+    pthread_t th;
+    void* res = nullptr;
+    destructor_calls = 0;
+    pthread_create (&th, nullptr, key_thread, nullptr);
+    pthread_join (th, &res);
+    failures += check ("value private to the thread",
+                       res == &key_marker ? 0 : 1, 0);
+    failures += check ("destructor called once", destructor_calls, 1);
+    failures += check ("destructor value",
+                       destructor_value == &key_marker ? 0 : 1, 0);
+    failures += check ("main value kept",
+                       pthread_getspecific (key1) == &failures ? 0 : 1, 0);
+
+    failures += check ("key_delete", pthread_key_delete (key1), 0);
+    failures += check ("deleted key value",
+                       pthread_getspecific (key1) == nullptr ? 0 : 1, 0);
+    failures += check ("setspecific deleted",
+                       pthread_setspecific (key1, &failures), EINVAL);
+    failures += check ("key_delete again", pthread_key_delete (key1), EINVAL);
+    failures
+        += check ("destructors not called by delete", destructor_calls, 1);
+    failures += check ("key_create null",
+                       pthread_key_create (nullptr, nullptr), EINVAL);
+
+    // The table is limited.
+    pthread_key_t keys[OS_INTEGER_POSIX_LAYER_KEYS_MAX + 1];
+    int created = 0;
+    int res_create = 0;
+    for (size_t i = 0; i < sizeof (keys) / sizeof (keys[0]); ++i)
+      {
+        res_create = pthread_key_create (&keys[i], nullptr);
+        if (res_create != 0)
+          {
+            break;
+          }
+        ++created;
+      }
+    failures += check ("table full", res_create, EAGAIN);
+    for (int i = 0; i < created; ++i)
+      {
+        pthread_key_delete (keys[i]);
+      }
+    return failures;
+  }
+
+  // --------------------------------------------------------------------------
+
+  struct barrier_args
+  {
+    pthread_barrier_t* barrier;
+    volatile int serial;
+    volatile int done;
+  };
+
+  void*
+  barrier_func (void* arg)
+  {
+    barrier_args* a = static_cast<barrier_args*> (arg);
+    int res = pthread_barrier_wait (a->barrier);
+    if (res == PTHREAD_BARRIER_SERIAL_THREAD)
+      {
+        a->serial = 1;
+      }
+    a->done = (res == 0 || res == PTHREAD_BARRIER_SERIAL_THREAD) ? 1 : -1;
+    return nullptr;
+  }
+
+  int
+  test_barriers (void)
+  {
+    int failures = 0;
+    pthread_barrierattr_t attr;
+    int v = -1;
+
+    failures
+        += check ("barrierattr_init", pthread_barrierattr_init (&attr), 0);
+    failures += check ("barrierattr_getpshared",
+                       pthread_barrierattr_getpshared (&attr, &v), 0);
+    failures += check ("pshared private", v, PTHREAD_PROCESS_PRIVATE);
+    failures += check (
+        "pshared shared",
+        pthread_barrierattr_setpshared (&attr, PTHREAD_PROCESS_SHARED),
+        ENOTSUP);
+    failures += check ("pshared invalid",
+                       pthread_barrierattr_setpshared (&attr, 99), EINVAL);
+
+    pthread_barrier_t barrier;
+    failures += check ("barrier_init zero count",
+                       pthread_barrier_init (&barrier, nullptr, 0), EINVAL);
+    failures += check ("barrier_init",
+                       pthread_barrier_init (&barrier, &attr, 3), 0);
+
+    // Two threads and the main thread open the barrier.
+    barrier_args a1{ &barrier, 0, 0 };
+    barrier_args a2{ &barrier, 0, 0 };
+    pthread_t th1;
+    pthread_t th2;
+    pthread_create (&th1, nullptr, barrier_func, &a1);
+    pthread_create (&th2, nullptr, barrier_func, &a2);
+    rtos::sysclock.sleep_for (20);
+    failures += check ("threads wait", a1.done + a2.done, 0);
+    failures += check ("barrier_destroy busy",
+                       pthread_barrier_destroy (&barrier), EBUSY);
+
+    int res = pthread_barrier_wait (&barrier);
+    failures += check (
+        "main passes",
+        (res == 0 || res == PTHREAD_BARRIER_SERIAL_THREAD) ? 0 : 1, 0);
+    pthread_join (th1, nullptr);
+    pthread_join (th2, nullptr);
+    failures += check ("threads passed", a1.done + a2.done, 2);
+    int serial = a1.serial + a2.serial
+                 + (res == PTHREAD_BARRIER_SERIAL_THREAD ? 1 : 0);
+    failures += check ("one serial thread", serial, 1);
+
+    failures
+        += check ("barrier_destroy", pthread_barrier_destroy (&barrier), 0);
+    failures += check ("barrier_wait destroyed",
+                       pthread_barrier_wait (&barrier), EINVAL);
+    pthread_barrierattr_destroy (&attr);
+    return failures;
+  }
+
+  // --------------------------------------------------------------------------
+
+  pthread_rwlock_t static_rwlock = PTHREAD_RWLOCK_INITIALIZER;
+  volatile int rw_progress = 0;
+
+  // Takes the write lock of the static lock.
+  void*
+  rw_writer (void*)
+  {
+    rw_progress = 1;
+    pthread_rwlock_wrlock (&static_rwlock);
+    rw_progress = 2;
+    pthread_rwlock_unlock (&static_rwlock);
+    return nullptr;
+  }
+
+  int
+  test_rwlocks (void)
+  {
+    int failures = 0;
+    pthread_rwlockattr_t attr;
+    int v = -1;
+    failures += check ("rwlockattr_init", pthread_rwlockattr_init (&attr), 0);
+    failures += check ("rwlockattr_getpshared",
+                       pthread_rwlockattr_getpshared (&attr, &v), 0);
+    failures += check ("pshared private", v, PTHREAD_PROCESS_PRIVATE);
+    failures += check (
+        "pshared shared",
+        pthread_rwlockattr_setpshared (&attr, PTHREAD_PROCESS_SHARED),
+        ENOTSUP);
+
+    pthread_rwlock_t rw;
+    failures += check ("rwlock_init", pthread_rwlock_init (&rw, &attr), 0);
+    failures += check ("rdlock", pthread_rwlock_rdlock (&rw), 0);
+    failures += check ("second rdlock", pthread_rwlock_tryrdlock (&rw), 0);
+    failures += check ("trywrlock while read", pthread_rwlock_trywrlock (&rw),
+                       EBUSY);
+    failures
+        += check ("destroy while held", pthread_rwlock_destroy (&rw), EBUSY);
+    failures += check ("unlock 1", pthread_rwlock_unlock (&rw), 0);
+    failures += check ("unlock 2", pthread_rwlock_unlock (&rw), 0);
+    failures += check ("unlock not held", pthread_rwlock_unlock (&rw), EPERM);
+
+    failures += check ("wrlock", pthread_rwlock_wrlock (&rw), 0);
+    failures += check ("tryrdlock while write", pthread_rwlock_tryrdlock (&rw),
+                       EBUSY);
+    failures += check ("trywrlock while write", pthread_rwlock_trywrlock (&rw),
+                       EBUSY);
+
+    timespec abstime;
+    clock_gettime (CLOCK_REALTIME, &abstime);
+    add_ms (abstime, 30);
+    failures += check ("timedrdlock times out",
+                       pthread_rwlock_timedrdlock (&rw, &abstime), ETIMEDOUT);
+    clock_gettime (CLOCK_MONOTONIC, &abstime);
+    add_ms (abstime, 30);
+    failures
+        += check ("clockwrlock times out",
+                  pthread_rwlock_clockwrlock (&rw, CLOCK_MONOTONIC, &abstime),
+                  ETIMEDOUT);
+    failures += check ("unlock write", pthread_rwlock_unlock (&rw), 0);
+
+    clock_gettime (CLOCK_REALTIME, &abstime);
+    add_ms (abstime, 30);
+    failures += check ("timedwrlock free",
+                       pthread_rwlock_timedwrlock (&rw, &abstime), 0);
+    pthread_rwlock_unlock (&rw);
+    failures += check ("rwlock_destroy", pthread_rwlock_destroy (&rw), 0);
+    failures
+        += check ("rdlock destroyed", pthread_rwlock_rdlock (&rw), EINVAL);
+    pthread_rwlockattr_destroy (&attr);
+
+    // The static lock, with a writer that waits for the reader.
+    failures
+        += check ("static rdlock", pthread_rwlock_rdlock (&static_rwlock), 0);
+    rw_progress = 0;
+    pthread_t th;
+    pthread_create (&th, nullptr, rw_writer, nullptr);
+    while (rw_progress == 0)
+      {
+        rtos::sysclock.sleep_for (1);
+      }
+    rtos::sysclock.sleep_for (20);
+    failures += check ("writer waits", rw_progress, 1);
+    failures += check ("reader waits for the writer",
+                       pthread_rwlock_tryrdlock (&static_rwlock), EBUSY);
+    pthread_rwlock_unlock (&static_rwlock);
+    pthread_join (th, nullptr);
+    failures += check ("writer ran", rw_progress, 2);
+    failures += check ("static destroy",
+                       pthread_rwlock_destroy (&static_rwlock), 0);
+    return failures;
+  }
+
+  // --------------------------------------------------------------------------
+
+  int
+  test_spinlocks (void)
+  {
+    int failures = 0;
+    pthread_spinlock_t lock;
+
+    failures
+        += check ("spin_init shared",
+                  pthread_spin_init (&lock, PTHREAD_PROCESS_SHARED), ENOTSUP);
+    failures += check ("spin_init",
+                       pthread_spin_init (&lock, PTHREAD_PROCESS_PRIVATE), 0);
+    failures += check ("spin_trylock", pthread_spin_trylock (&lock), 0);
+    failures
+        += check ("spin_trylock held", pthread_spin_trylock (&lock), EBUSY);
+    failures
+        += check ("spin_destroy held", pthread_spin_destroy (&lock), EBUSY);
+    failures += check ("spin_unlock", pthread_spin_unlock (&lock), 0);
+    failures += check ("spin_lock", pthread_spin_lock (&lock), 0);
+    failures += check ("spin_unlock again", pthread_spin_unlock (&lock), 0);
+    failures += check ("spin_destroy", pthread_spin_destroy (&lock), 0);
+    failures
+        += check ("spin_lock destroyed", pthread_spin_lock (&lock), EINVAL);
+    return failures;
+  }
 } // namespace
 
 // ----------------------------------------------------------------------------
@@ -1130,6 +1702,14 @@ test_unit_posix_layer (void)
   failures += test_once ();
   failures += test_cond_attributes ();
   failures += test_cond ();
+  failures += test_semaphores ();
+  failures += test_sched ();
+  failures += test_sleep ();
+  failures += test_timers ();
+  failures += test_keys ();
+  failures += test_barriers ();
+  failures += test_rwlocks ();
+  failures += test_spinlocks ();
 
   if (failures != 0)
     {
