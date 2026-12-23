@@ -2801,6 +2801,133 @@ namespace
 
     return failures;
   }
+
+  // ---- Regressions: long durations. ---------------------------------------
+
+  constexpr uint64_t ticks_per_day
+      = uint64_t{ 24 } * 60 * 60 * rtos::clock_systick::frequency_hz;
+  constexpr time_t seconds_per_day = 24 * 60 * 60;
+
+  // Advance the system clock, as after a deep sleep, so that times of months
+  // can be tested. The scheduler is locked, so that the threads which are
+  // woken up run only afterwards.
+  void
+  advance_days (unsigned int days)
+  {
+    uint64_t ticks = days * ticks_per_day;
+    {
+      rtos::scheduler::critical_section scs;
+      while (ticks != 0)
+        {
+          const uint32_t step = ticks > (1u << 30)
+                                    ? (1u << 30)
+                                    : static_cast<uint32_t> (ticks);
+          rtos::sysclock.update_for_slept_time (step);
+          ticks -= step;
+        }
+    }
+    // Let the woken threads run.
+    rtos::sysclock.sleep_for (10);
+  }
+
+  volatile int long_count = 0;
+
+  void
+  long_callback (sigval)
+  {
+    long_count = long_count + 1;
+  }
+
+  // The time, rounded to days.
+  int
+  in_days (const timespec& ts)
+  {
+    return static_cast<int> ((ts.tv_sec + seconds_per_day / 2)
+                             / seconds_per_day);
+  }
+
+  volatile int long_sleep_result = -1;
+
+  void*
+  long_sleeper (void*)
+  {
+    timespec ts{};
+    ts.tv_sec = 60 * seconds_per_day;
+    long_sleep_result = nanosleep (&ts, nullptr);
+    return nullptr;
+  }
+
+  // Regression: the sleeps and the timers longer than the core durations,
+  // about 49.7 days at 1000 Hz, were silently shortened.
+  int
+  test_long_durations (void)
+  {
+    int failures = 0;
+
+    sigevent sev{};
+    sev.sigev_notify = SIGEV_THREAD;
+    sev.sigev_notify_function = long_callback;
+    timer_t id{};
+    failures += check ("long timer create",
+                       timer_create (CLOCK_MONOTONIC, &sev, &id), 0);
+
+    // Once, after 60 days.
+    itimerspec its{};
+    itimerspec left{};
+    its.it_value.tv_sec = 60 * seconds_per_day;
+    long_count = 0;
+    timer_settime (id, 0, &its, nullptr);
+    timer_gettime (id, &left);
+    failures += check ("long timer armed", in_days (left.it_value), 60);
+    advance_days (50);
+    timer_gettime (id, &left);
+    failures += check ("long timer after 50 days", long_count, 0);
+    failures += check ("long timer remaining", in_days (left.it_value), 10);
+    advance_days (11);
+    failures += check ("long timer expired", long_count, 1);
+    advance_days (100);
+    failures += check ("long timer expired once", long_count, 1);
+
+    // A long interval, after a long first time.
+    its.it_interval.tv_sec = 100 * seconds_per_day;
+    long_count = 0;
+    timer_settime (id, 0, &its, nullptr);
+    timer_gettime (id, &left);
+    failures += check ("long interval", in_days (left.it_interval), 100);
+    advance_days (59);
+    failures += check ("long periodic, before the first", long_count, 0);
+    advance_days (2);
+    failures += check ("long periodic, first", long_count, 1);
+    advance_days (98);
+    failures += check ("long periodic, before the second", long_count, 1);
+    advance_days (2);
+    failures += check ("long periodic, second", long_count, 2);
+
+    // A short interval, after a long first time.
+    its.it_interval.tv_sec = seconds_per_day;
+    long_count = 0;
+    timer_settime (id, 0, &its, nullptr);
+    advance_days (59);
+    failures += check ("long first, before it", long_count, 0);
+    advance_days (1);
+    failures += check ("long first", long_count, 1);
+    advance_days (1);
+    failures += check ("long first, then the interval", long_count, 2);
+    timer_delete (id);
+
+    // A sleep of 60 days.
+    pthread_t th{};
+    long_sleep_result = -1;
+    pthread_create (&th, nullptr, long_sleeper, nullptr);
+    rtos::sysclock.sleep_for (10);
+    advance_days (50);
+    failures += check ("long sleep after 50 days", long_sleep_result, -1);
+    advance_days (11);
+    failures += check ("long sleep ended", long_sleep_result, 0);
+    pthread_join (th, nullptr);
+
+    return failures;
+  }
 } // namespace
 
 // ----------------------------------------------------------------------------
@@ -2840,6 +2967,8 @@ test_unit_posix_layer (void)
   failures += test_cancellation_defects ();
   failures += test_once_defects ();
   failures += test_timer_defects ();
+  // Last, since it moves the system clock by months.
+  failures += test_long_durations ();
 
   if (failures != 0)
     {
