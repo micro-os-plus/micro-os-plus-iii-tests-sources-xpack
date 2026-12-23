@@ -268,7 +268,15 @@ inherit_func (void* args __attribute__ ((unused)))
 {
   os_mutex_lock (&inherit_mutex);
   inherit_before = os_thread_get_priority_inherited (os_this_thread ());
-  os_sysclock_sleep_for (5); // Now the main thread waits for the mutex.
+  // Wait for the main thread to wait for the mutex, and inherit its
+  // priority; a fixed sleep is not enough if a tick is delayed.
+  for (int i = 0; i < 100
+                  && os_thread_get_priority_inherited (os_this_thread ())
+                         == os_thread_priority_none;
+       ++i)
+    {
+      os_sysclock_sleep_for (1);
+    }
   inherit_during = os_thread_get_priority_inherited (os_this_thread ());
   os_mutex_unlock (&inherit_mutex);
   inherit_after = os_thread_get_priority_inherited (os_this_thread ());
@@ -278,6 +286,8 @@ inherit_func (void* args __attribute__ ((unused)))
 static int
 test_priority_inherited (void)
 {
+  const os_thread_prio_t sentinel = (os_thread_prio_t)0xFF;
+  inherit_before = sentinel;
   os_mutex_construct (&inherit_mutex, "inherit", NULL);
 
   os_thread_attr_t attr;
@@ -285,7 +295,11 @@ test_priority_inherited (void)
   attr.th_priority = os_thread_priority_below_normal;
   os_thread_construct (&worker, "inherit", inherit_func, NULL, &attr);
 
-  os_sysclock_sleep_for (2);
+  // Let the worker lock the mutex.
+  for (int i = 0; i < 100 && inherit_before == sentinel; ++i)
+    {
+      os_sysclock_sleep_for (1);
+    }
   os_mutex_lock (&inherit_mutex);
   os_mutex_unlock (&inherit_mutex);
 

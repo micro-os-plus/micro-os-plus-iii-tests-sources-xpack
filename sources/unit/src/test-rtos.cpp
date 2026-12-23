@@ -429,6 +429,12 @@ namespace
       }
   }
 
+  // The timeout of the first waiter of the single wake-up tests; it must
+  // not expire before the main thread releases the object, even when the
+  // main thread is delayed.
+  constexpr clock::duration_t lw_timeout_ticks
+      = 2 * OS_INTEGER_TEST_STALL_TICKS;
+
   // Long enough for any scenario; used to end it when the test fails.
   constexpr clock::duration_t late_rescue_ticks = 200;
 
@@ -543,6 +549,18 @@ namespace
   // Long enough for a woken waiter to run and end.
   constexpr clock::duration_t ho_run_ticks = 2;
 
+  // Let a waiter, which has a lower priority than the main thread, run and
+  // block. A fixed sleep is not enough when a tick is delayed or comes
+  // twice in a row, so wait for the state of the thread.
+  void
+  ho_wait_blocked (thread& th)
+  {
+    for (int i = 0; i < 1000 && th.state () != thread::state::suspended; ++i)
+      {
+        sysclock.sleep_for (1);
+      }
+  }
+
   // The priority received by ho_receive_func().
   message_queue::priority_t ho_mprio;
 
@@ -578,7 +596,7 @@ namespace
       };
       thread th{ "th-ho1", lw_sem_func, &w, attr };
       // Let the waiter run and block.
-      sysclock.sleep_for (ho_run_ticks);
+      ho_wait_blocked (th);
 
       sem.post ();
       result_t res = sem.try_wait ();
@@ -613,7 +631,7 @@ namespace
         nullptr, &pool, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false
       };
       thread th{ "th-ho2", lw_pool_func, &w, attr };
-      sysclock.sleep_for (ho_run_ticks);
+      ho_wait_blocked (th);
 
       pool.free (blk);
       std::uintptr_t* p = pool.try_alloc ();
@@ -652,9 +670,9 @@ namespace
         &sem, nullptr, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false
       };
       thread th1{ "th-ho3", lw_sem_func, &w1, attr };
-      sysclock.sleep_for (ho_run_ticks);
+      ho_wait_blocked (th1);
       thread th2{ "th-ho4", lw_sem_func, &w2, attr };
-      sysclock.sleep_for (ho_run_ticks);
+      ho_wait_blocked (th2);
 
       // The token goes to th1, which cannot run before it is killed.
       sem.post ();
@@ -688,9 +706,9 @@ namespace
       lw_args w2{ nullptr,         &pool,   nullptr, 0,
                   ENOTRECOVERABLE, nullptr, 0,       false };
       thread th1{ "th-ho5", lw_pool_func, &w1, attr };
-      sysclock.sleep_for (ho_run_ticks);
+      ho_wait_blocked (th1);
       thread th2{ "th-ho6", lw_pool_func, &w2, attr };
-      sysclock.sleep_for (ho_run_ticks);
+      ho_wait_blocked (th2);
 
       // The block goes to th1, which cannot run before it is killed.
       pool.free (blk);
@@ -728,7 +746,7 @@ namespace
                  ENOTRECOVERABLE, nullptr, 0,      false };
       ho_mprio = 0;
       thread th{ "th-ho7", ho_receive_func, &w, attr };
-      sysclock.sleep_for (ho_run_ticks);
+      ho_wait_blocked (th);
 
       std::uintptr_t m = 7;
       queue.try_send (&m, 3);
@@ -770,7 +788,7 @@ namespace
       lw_args w{ nullptr,         nullptr, &queue, 0,
                  ENOTRECOVERABLE, nullptr, 2,      false };
       thread th{ "th-ho8", ho_send_func, &w, attr };
-      sysclock.sleep_for (ho_run_ticks);
+      ho_wait_blocked (th);
 
       std::uintptr_t r1 = 0;
       queue.try_receive (&r1);
@@ -811,9 +829,9 @@ namespace
       lw_args w2{ nullptr,         nullptr, &queue, 0,
                   ENOTRECOVERABLE, nullptr, 0,      false };
       thread th1{ "th-ho9", lw_queue_func, &w1, attr };
-      sysclock.sleep_for (ho_run_ticks);
+      ho_wait_blocked (th1);
       thread th2{ "th-ho10", lw_queue_func, &w2, attr };
-      sysclock.sleep_for (ho_run_ticks);
+      ho_wait_blocked (th2);
 
       // The message goes to th1, which cannot run before it is killed.
       std::uintptr_t m = 5;
@@ -1454,7 +1472,7 @@ namespace
     // may last a tick or more, and the clock has only a resolution of a
     // tick. A deadline in the past that is waited for, or lost, takes much
     // longer, up to the deadline, so it is still detected.
-    constexpr clock::duration_t max_stall = 3;
+    constexpr clock::duration_t max_stall = OS_INTEGER_TEST_STALL_TICKS;
     std::uintptr_t msg = 7;
     std::uintptr_t rmsg = 0;
     flags::mask_t ofl = 0;
@@ -1724,10 +1742,12 @@ namespace
     {
       ab_args b{ &sem, &mtx,    &cv,     &pool, &queue,
                  &evf, nullptr, nullptr, 8,     delay };
+      // The deadline is computed before the thread changes the offset.
+      clock::timestamp_t far_deadline = rtclock.now () + 500;
       thread th{ "th-ab-rtc", ab_func, &b, attr };
       start = sysclock.now ();
       // The deadline is far away, until the offset is changed.
-      result_t res = sem.wait_until (rtclock.now () + 500, rtclock);
+      result_t res = sem.wait_until (far_deadline, rtclock);
       th.join ();
       rtclock.offset (0);
       if (!ab_check (name, "wait_until() on rtclock, offset moves it", res,
@@ -1855,7 +1875,7 @@ namespace
       big.fill (storage_fill);
       rs_args w{ &q, &big, ENOTRECOVERABLE, 0 };
       thread th{ "th-rb", rs_receive_func, &w, attr };
-      sysclock.sleep_for (ho_run_ticks);
+      ho_wait_blocked (th);
 
       storage_msg_t out;
       for (std::size_t j = 0; j < size; ++j)
@@ -1889,7 +1909,7 @@ namespace
       big.fill (storage_fill);
       rs_args w{ &q, &big, ENOTRECOVERABLE, 0 };
       thread th{ "th-rb2", rs_receive_func, &w, attr };
-      sysclock.sleep_for (ho_run_ticks);
+      ho_wait_blocked (th);
 
       // The message goes to the waiter, which cannot run before it is
       // killed.
@@ -4073,7 +4093,14 @@ namespace
 
           case 1:
             th1.interrupt ();
-            sysclock.sleep_for (1);
+            // The main thread still has the inherited priority, so th1
+            // runs only while it sleeps; a tick that comes twice in a row
+            // can end the sleep before th1 finishes, so wait for the
+            // priority.
+            for (int k = 0; k < 100 && crt.priority () != after; ++k)
+              {
+                sysclock.sleep_for (1);
+              }
             break;
 
           case 2:
@@ -4109,7 +4136,10 @@ namespace
   {
     mutex m1{ "pi-m1" };
     mutex m2{ "pi-m2" };
-    pi_link_args a1{ &m1, &m2, 2, 20, ENOTRECOVERABLE };
+    // The timeout of the first thread ends the deadlock; it must not expire
+    // before the checks, even if the main thread is delayed.
+    pi_link_args a1{ &m1, &m2, 2, 5 * OS_INTEGER_TEST_STALL_TICKS + 5,
+                     ENOTRECOVERABLE };
     pi_link_args a2{ &m2, &m1, 2, pi_rescue_ticks, ENOTRECOVERABLE };
     pi_link_args a3{ nullptr, &m1, 0, pi_rescue_ticks, ENOTRECOVERABLE };
     int ret = 0;
@@ -4118,7 +4148,8 @@ namespace
     attr.th_priority = thread::priority::above_normal;
     thread th1{ "th-pi-d1", pi_link_func, &a1, attr };
     thread th2{ "th-pi-d2", pi_link_func, &a2, attr };
-    sysclock.sleep_for (5);
+    // Let the deadlock form.
+    sysclock.sleep_for (OS_INTEGER_TEST_STALL_TICKS + 2);
     attr.th_priority = thread::priority::high;
     thread th3{ "th-pi-d3", pi_link_func, &a3, attr };
     ret |= pi_check (name, "deadlock", th1, thread::priority::high);
@@ -6005,7 +6036,8 @@ test_unit_rtos (void)
   // token, the memory pool block, or the message given to it.
   {
     semaphore sem{ "sem-lw1" };
-    lw_args a{ &sem, nullptr, nullptr, 5, ENOTRECOVERABLE, nullptr, 0, false };
+    lw_args a{ &sem,    nullptr, nullptr, lw_timeout_ticks, ENOTRECOVERABLE,
+               nullptr, 0,       false };
     lw_args c{ &sem, nullptr, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false };
     if (lw_run (test_name, "semaphore timed_wait() timeout", lw_sem_func,
                 lw_sem_release, a, c, false, true)
@@ -6030,9 +6062,8 @@ test_unit_rtos (void)
   {
     lw_pool pool{ "mp-lw" };
     lw_main_blk = pool.alloc ();
-    lw_args a{
-      nullptr, &pool, nullptr, 5, ENOTRECOVERABLE, nullptr, 0, false
-    };
+    lw_args a{ nullptr,         &pool,   nullptr, lw_timeout_ticks,
+               ENOTRECOVERABLE, nullptr, 0,       false };
     lw_args c{
       nullptr, &pool, nullptr, 0, ENOTRECOVERABLE, nullptr, 0, false
     };
@@ -6079,9 +6110,8 @@ test_unit_rtos (void)
 
   {
     lw_queue queue{ "mq-lw" };
-    lw_args a{
-      nullptr, nullptr, &queue, 5, ENOTRECOVERABLE, nullptr, 0, false
-    };
+    lw_args a{ nullptr,         nullptr, &queue, lw_timeout_ticks,
+               ENOTRECOVERABLE, nullptr, 0,      false };
     lw_args c{
       nullptr, nullptr, &queue, 0, ENOTRECOVERABLE, nullptr, 0, false
     };

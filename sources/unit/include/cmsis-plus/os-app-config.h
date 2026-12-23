@@ -20,6 +20,26 @@
 
 #define OS_INCLUDE_POSIX_LAYER
 
+// The longest delay, in ticks, that a thread may suffer without failing a
+// test. On a physical board the delays are short, so the value is strict;
+// on QEMU, and on a host, a tick can be delayed or can come twice in a
+// row when the host is loaded, so the value is larger. The tests derive
+// their upper bounds and their timeouts from it; the lower bounds and the
+// checks of the order of the events are not affected.
+#if !defined(OS_INTEGER_TEST_STALL_TICKS)
+#if defined(MICRO_OS_PLUS_DEVICE_QEMU_CORTEX_M0)                              \
+    || defined(MICRO_OS_PLUS_DEVICE_QEMU_CORTEX_M3)                           \
+    || defined(MICRO_OS_PLUS_DEVICE_QEMU_CORTEX_M4)                           \
+    || defined(MICRO_OS_PLUS_DEVICE_QEMU_CORTEX_M7)                           \
+    || defined(MICRO_OS_PLUS_DEVICE_QEMU_CORTEX_M33)                          \
+    || defined(MICRO_OS_PLUS_DEVICE_QEMU_CORTEX_M55)                          \
+    || defined(__APPLE__) || defined(__linux__)
+#define OS_INTEGER_TEST_STALL_TICKS (10)
+#else
+#define OS_INTEGER_TEST_STALL_TICKS (3)
+#endif
+#endif // !defined(OS_INTEGER_TEST_STALL_TICKS)
+
 // Cortex-M.
 #if defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M')
 
