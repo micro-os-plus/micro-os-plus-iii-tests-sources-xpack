@@ -3558,6 +3558,10 @@ namespace
     || !defined(_POSIX_THREAD_PRIO_PROTECT) || defined(_POSIX_MEMLOCK)
     failures += check ("options", 1, 0);
 #endif
+    // The limits of the C library are still there.
+#if !defined(PATH_MAX) || !defined(NAME_MAX)
+    failures += check ("limits of the C library", 1, 0);
+#endif
     failures += check ("keys max", PTHREAD_KEYS_MAX,
                        OS_INTEGER_POSIX_LAYER_KEYS_MAX);
     failures
