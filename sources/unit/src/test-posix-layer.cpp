@@ -887,6 +887,58 @@ namespace
     return failures;
   }
 
+  pthread_key_t killed_key{};
+
+  // A thread of the layer which leaves a value, tells which core thread it
+  // is, and waits to be killed.
+  void*
+  killed_func (void* arg)
+  {
+    pthread_setspecific (killed_key, arg);
+    *static_cast<rtos::thread**> (arg) = &rtos::this_thread::thread ();
+    rtos::this_thread::suspend ();
+    return nullptr;
+  }
+
+  // Regression: the table of the values of a thread of the layer which was
+  // killed was never released.
+  int
+  test_killed_thread (void)
+  {
+    int failures = 0;
+    rtos::thread* victim = nullptr;
+    pthread_key_create (&killed_key, native_destructor);
+    native_destroyed = 0;
+#if defined(OS_IS_CROSS_BUILD)
+    const std::size_t allocated
+        = estd::pmr::get_default_resource ()->allocated_bytes ();
+#endif // defined(OS_IS_CROSS_BUILD)
+
+    pthread_t th{};
+    failures += check ("create a thread to kill",
+                       pthread_create (&th, nullptr, killed_func, &victim), 0);
+    rtos::sysclock.sleep_for (5);
+    if (victim == nullptr)
+      {
+        return failures + check ("the thread to kill runs", 0, 1);
+      }
+    victim->kill ();
+    failures
+        += check ("join the killed thread", pthread_join (th, nullptr), 0);
+    failures += check ("killed, destructor calls", native_destroyed, 0);
+#if defined(OS_IS_CROSS_BUILD)
+    failures += check ("killed, memory released",
+                       estd::pmr::get_default_resource ()->allocated_bytes ()
+                               == allocated
+                           ? 0
+                           : 1,
+                       0);
+#endif // defined(OS_IS_CROSS_BUILD)
+
+    pthread_key_delete (killed_key);
+    return failures;
+  }
+
   // A minimum stack size for the test, which is below the default one, and
   // large enough to run a thread.
   constexpr std::size_t small_stack_bytes
@@ -3200,6 +3252,7 @@ test_unit_posix_layer (void)
   failures += test_early_join ();
   failures += test_native_threads ();
   failures += test_core_exit ();
+  failures += test_killed_thread ();
   failures += test_minimum_stack ();
   failures += test_once ();
   failures += test_cond_attributes ();
