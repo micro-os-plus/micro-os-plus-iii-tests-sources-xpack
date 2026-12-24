@@ -1187,6 +1187,71 @@ namespace
     pthread_attr_destroy (&attr);
   }
 
+#if defined(OS_IS_CROSS_BUILD)
+
+  // Set by the threads which use a stream locked by another thread.
+  volatile int stream_try_result;
+  volatile int stream_used;
+
+  void*
+  try_stream_thread (void*)
+  {
+    stream_try_result = ftrylockfile (stdout);
+    if (stream_try_result == 0)
+      {
+        funlockfile (stdout);
+      }
+    return nullptr;
+  }
+
+  void*
+  use_stream_thread (void*)
+  {
+    fflush (stdout); // Takes the lock of the stream.
+    stream_used = 1;
+    return nullptr;
+  }
+
+#endif // defined(OS_IS_CROSS_BUILD)
+
+  // The locks of the streams, those which the C library takes.
+  int
+  test_stream_locks (void)
+  {
+    int failures = 0;
+
+#if defined(OS_IS_CROSS_BUILD)
+    pthread_t th{};
+    flockfile (stdout);
+    flockfile (stdout); // Recursive.
+    failures += check ("ftrylockfile, owner", ftrylockfile (stdout), 0);
+    funlockfile (stdout);
+    funlockfile (stdout);
+
+    // Still locked once.
+    stream_try_result = -1;
+    pthread_create (&th, nullptr, try_stream_thread, nullptr);
+    pthread_join (th, nullptr);
+    failures += check ("locked stream", stream_try_result != 0 ? 0 : 1, 0);
+
+    // A function of the library waits for the lock.
+    stream_used = 0;
+    pthread_create (&th, nullptr, use_stream_thread, nullptr);
+    rtos::sysclock.sleep_for (5);
+    failures += check ("library waits", stream_used, 0);
+    funlockfile (stdout);
+    pthread_join (th, nullptr);
+    failures += check ("library resumes", stream_used, 1);
+
+    stream_try_result = -1;
+    pthread_create (&th, nullptr, try_stream_thread, nullptr);
+    pthread_join (th, nullptr);
+    failures += check ("unlocked stream", stream_try_result, 0);
+#endif // defined(OS_IS_CROSS_BUILD)
+
+    return failures;
+  }
+
   // The functions which are declared, but not implemented.
   int
   test_not_implemented (void)
@@ -1194,6 +1259,8 @@ namespace
     int failures = 0;
     int memory = 0;
 
+#if !defined(OS_IS_CROSS_BUILD)
+    // Not implemented on a host.
     errno = 0;
     failures += check ("ftrylockfile", ftrylockfile (stdout), ENOSYS);
     errno = 0;
@@ -1202,6 +1269,7 @@ namespace
     errno = 0;
     funlockfile (stdout);
     failures += check ("funlockfile", errno, ENOSYS);
+#endif // !defined(OS_IS_CROSS_BUILD)
 
     errno = 0;
     failures += check (
@@ -4372,6 +4440,7 @@ test_unit_posix_layer (void)
   failures += test_abandoned_mutex ();
   failures += test_priority_order ();
   failures += test_not_implemented ();
+  failures += test_stream_locks ();
   failures += test_prioceiling ();
   failures += test_thread_attributes ();
   failures += test_threads ();
