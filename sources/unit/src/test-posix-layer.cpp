@@ -721,6 +721,130 @@ namespace
     return failures;
   }
 
+  // Threads of the core, not created by the layer, one after the other in
+  // the same memory.
+  using native_thread = rtos::thread_inclusive<>;
+  alignas (native_thread) unsigned char native_storage[sizeof (native_thread)];
+
+  // How such a thread ends.
+  enum class native_end : int
+  {
+    returns,
+    exits,
+    is_killed
+  };
+
+  struct native_call
+  {
+    pthread_t self{};
+    pthread_key_t key{};
+    native_end end = native_end::returns;
+    int found = -1;
+    int old_state = -1;
+  };
+
+  int native_destroyed = 0;
+
+  void
+  native_destructor (void*)
+  {
+    ++native_destroyed;
+  }
+
+  // Records what it finds, then leaves a value and a cancellation state.
+  void*
+  native_func (void* arg)
+  {
+    native_call* call = static_cast<native_call*> (arg);
+    call->self = pthread_self ();
+    call->found = pthread_getspecific (call->key) != nullptr ? 1 : 0;
+    pthread_setcancelstate (PTHREAD_CANCEL_DISABLE, &call->old_state);
+    pthread_setspecific (call->key, call);
+    if (call->end == native_end::exits)
+      {
+        rtos::this_thread::exit (nullptr);
+      }
+    if (call->end == native_end::is_killed)
+      {
+        rtos::this_thread::suspend ();
+      }
+    return nullptr;
+  }
+
+  void*
+  native_joined_func (void* arg)
+  {
+    *static_cast<pthread_t*> (arg) = pthread_self ();
+    rtos::sysclock.sleep_for (20);
+    return arg;
+  }
+
+  // Regression: a thread of the core inherited the record of an older one at
+  // the same address, with its thread-specific data and cancellation state,
+  // and the destructors of the keys were not called.
+  int
+  test_native_threads (void)
+  {
+    int failures = 0;
+    pthread_key_t key{};
+    pthread_key_create (&key, native_destructor);
+
+    for (native_end end :
+         { native_end::returns, native_end::exits, native_end::is_killed })
+      {
+        native_destroyed = 0;
+#if defined(OS_IS_CROSS_BUILD)
+        const std::size_t allocated
+            = estd::pmr::get_default_resource ()->allocated_bytes ();
+#endif // defined(OS_IS_CROSS_BUILD)
+        for (int i = 0; i < 2; ++i)
+          {
+            native_call call;
+            call.key = key;
+            call.end = end;
+            native_thread* th = new (native_storage)
+                native_thread{ "th-posix-native", native_func, &call };
+            if (end == native_end::is_killed)
+              {
+                rtos::sysclock.sleep_for (5);
+                th->kill ();
+              }
+            else
+              {
+                th->join ();
+              }
+            th->native_thread::~native_thread ();
+            failures
+                += check ("native thread, inherited value", call.found, 0);
+            failures += check ("native thread, cancel state", call.old_state,
+                               PTHREAD_CANCEL_ENABLE);
+          }
+        failures += check ("native thread, destructor calls", native_destroyed,
+                           end == native_end::is_killed ? 0 : 2);
+#if defined(OS_IS_CROSS_BUILD)
+        failures += check (
+            "native thread, memory released",
+            estd::pmr::get_default_resource ()->allocated_bytes () == allocated
+                ? 0
+                : 1,
+            0);
+#endif // defined(OS_IS_CROSS_BUILD)
+      }
+
+    pthread_t self{};
+    native_thread* th = new (native_storage)
+        native_thread{ "th-posix-native", native_joined_func, &self };
+    rtos::sysclock.sleep_for (5);
+    void* value = nullptr;
+    failures += check ("join a native thread", pthread_join (self, &value), 0);
+    failures += check ("its value", value == &self ? 0 : 1, 0);
+    failures += check ("join it again", pthread_join (self, nullptr), ESRCH);
+    th->native_thread::~native_thread ();
+
+    pthread_key_delete (key);
+    return failures;
+  }
+
   int
   test_threads (void)
   {
@@ -2273,7 +2397,7 @@ namespace
     failures += check ("setspecific of a core thread without memory",
                        core_call.result, ENOMEM);
     failures += check ("self of a core thread without memory",
-                       core_call.self_is_null, 1);
+                       core_call.self_is_null, 0);
 
     failures += check ("static rwlock after the failure",
                        pthread_rwlock_rdlock (&lazy_rwlock), 0);
@@ -2950,6 +3074,7 @@ test_unit_posix_layer (void)
   failures += test_thread_attributes ();
   failures += test_threads ();
   failures += test_early_join ();
+  failures += test_native_threads ();
   failures += test_once ();
   failures += test_cond_attributes ();
   failures += test_cond ();
