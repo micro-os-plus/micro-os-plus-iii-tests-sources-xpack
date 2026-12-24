@@ -629,7 +629,7 @@ namespace
     failures += check ("setschedpolicy fifo",
                        pthread_attr_setschedpolicy (&attr, SCHED_FIFO), 0);
     pthread_attr_getschedpolicy (&attr, &v);
-    failures += check ("fifo runs as rr", v, SCHED_RR);
+    failures += check ("fifo is reported", v, SCHED_FIFO);
     failures += check ("setschedpolicy invalid",
                        pthread_attr_setschedpolicy (&attr, 99), ENOTSUP);
     failures += check ("setschedpolicy other",
@@ -1180,6 +1180,9 @@ namespace
     pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED);
     sched_param param{};
     param.sched_priority = prio;
+    // Without time slices, a tick cannot change the order of the threads
+    // before they record it.
+    pthread_attr_setschedpolicy (&attr, SCHED_FIFO);
     pthread_attr_setschedparam (&attr, &param);
     pthread_create (
         &th, &attr, note_run,
@@ -1326,7 +1329,7 @@ namespace
           }
         else
           {
-            pthread_setschedparam (first, policy, &param);
+            pthread_setschedparam (first, SCHED_FIFO, &param);
           }
         pthread_join (first, nullptr);
         pthread_join (second, nullptr);
@@ -1354,6 +1357,85 @@ namespace
     failures += check ("fdatasync, bad descriptor",
                        fdatasync (-1) == -1 && errno == EBADF, 1);
 #endif
+
+    return failures;
+  }
+
+  bool volatile fifo_peer_ran;
+  bool volatile fifo_peer_seen;
+
+  // Keep the processor for several ticks, without blocking or yielding.
+  void*
+  fifo_busy_thread (void*)
+  {
+    const auto end = rtos::sysclock.now () + 10;
+    while (rtos::sysclock.now () < end)
+      {
+      }
+    fifo_peer_seen = fifo_peer_ran;
+    return nullptr;
+  }
+
+  void*
+  fifo_peer_thread (void*)
+  {
+    fifo_peer_ran = true;
+    return nullptr;
+  }
+
+  // Regression: SCHED_FIFO threads were time sliced, as SCHED_RR ones.
+  int
+  test_fifo (void)
+  {
+    int failures = 0;
+    int own_policy = 0;
+    sched_param param{};
+    pthread_getschedparam (pthread_self (), &own_policy, &param);
+    // Lower than the caller, so they run only while it waits.
+    param.sched_priority -= 2;
+
+    struct variant
+    {
+      char const* name;
+      int created_as;
+      int changed_to;
+    };
+
+    for (const variant& v :
+         { variant{ "fifo keeps the cpu", SCHED_FIFO, SCHED_FIFO },
+           variant{ "rr shares the cpu", SCHED_RR, SCHED_RR },
+           variant{ "changed to fifo", SCHED_RR, SCHED_FIFO },
+           variant{ "changed to rr", SCHED_FIFO, SCHED_RR } })
+      {
+        fifo_peer_ran = false;
+        fifo_peer_seen = false;
+
+        pthread_attr_t attr;
+        pthread_attr_init (&attr);
+        pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED);
+        pthread_attr_setschedpolicy (&attr, v.created_as);
+        pthread_attr_setschedparam (&attr, &param);
+
+        pthread_t busy{};
+        pthread_t peer{};
+        pthread_create (&busy, &attr, fifo_busy_thread, nullptr);
+        if (v.changed_to != v.created_as)
+          {
+            pthread_setschedparam (busy, v.changed_to, &param);
+          }
+        pthread_create (&peer, &attr, fifo_peer_thread, nullptr);
+
+        // The caller preempts the busy thread, which must then continue
+        // before the peer.
+        rtos::sysclock.sleep_for (3);
+
+        pthread_join (busy, nullptr);
+        pthread_join (peer, nullptr);
+        pthread_attr_destroy (&attr);
+
+        failures += check (v.name, fifo_peer_seen ? 1 : 0,
+                           v.changed_to == SCHED_RR ? 1 : 0);
+      }
 
     return failures;
   }
@@ -1449,7 +1531,11 @@ namespace
     pthread_getschedparam (me, &policy, &param);
     failures += check ("priority restored", param.sched_priority,
                        mine.sched_priority);
-    failures += check ("policy is reported as rr", policy, SCHED_RR);
+    failures += check ("policy is fifo", policy, SCHED_FIFO);
+    thread_policy = -1;
+    pthread_create (&th, nullptr, self_func, nullptr);
+    pthread_join (th, nullptr);
+    failures += check ("fifo is inherited", thread_policy, SCHED_FIFO);
     failures += check ("setschedparam, bad policy",
                        pthread_setschedparam (me, 99, &mine), ENOTSUP);
 
@@ -4439,6 +4525,7 @@ test_unit_posix_layer (void)
   failures += test_mutex_errors ();
   failures += test_abandoned_mutex ();
   failures += test_priority_order ();
+  failures += test_fifo ();
   failures += test_not_implemented ();
   failures += test_stream_locks ();
   failures += test_prioceiling ();
