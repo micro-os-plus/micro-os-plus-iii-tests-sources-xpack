@@ -2203,6 +2203,20 @@ namespace
                            && errno == EINVAL,
                        1);
 
+    // Regression: the attributes of the notification thread were ignored.
+    pthread_attr_t notify_attr;
+    pthread_attr_init (&notify_attr);
+    sigevent with_attr = sev;
+    // On a host, the member has the type of the host; only its value counts.
+    with_attr.sigev_notify_attributes
+        = reinterpret_cast<decltype (with_attr.sigev_notify_attributes)> (
+            &notify_attr);
+    failures += check ("timer_create with attributes",
+                       timer_create (CLOCK_MONOTONIC, &with_attr, &id) == -1
+                           && errno == ENOTSUP,
+                       1);
+    pthread_attr_destroy (&notify_attr);
+
     // A timer without notification, deleted while armed.
     sigevent none = {};
     none.sigev_notify = SIGEV_NONE;
