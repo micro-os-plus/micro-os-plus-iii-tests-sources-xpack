@@ -30,6 +30,7 @@
 #include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
+#include <fcntl.h>
 #include <sys/mman.h>
 #include <time.h>
 
@@ -50,6 +51,8 @@
 // headers.
 #include <cmsis-plus/posix-layer/redefinitions.h>
 
+#include <cmsis-plus/posix-io/char-device.h>
+#include <cmsis-plus/posix-io/file-descriptors-manager.h>
 #include <cmsis-plus/posix-io/types.h>
 #endif
 
@@ -3347,6 +3350,198 @@ namespace
     return &cancel_marker;
   }
 
+#if !defined(OS_IS_CROSS_BUILD)
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpadded"
+
+  // A character device whose reads wait until a character is sent.
+  class waiting_impl : public posix::char_device_impl
+  {
+  public:
+    rtos::semaphore_binary ready{ "rdy", 0 };
+    bool opened = false;
+
+    virtual bool
+    do_is_opened (void) override
+    {
+      return opened;
+    }
+
+    virtual bool
+    do_is_connected (void) override
+    {
+      return opened;
+    }
+
+    virtual int
+    do_vopen (const char*, int, std::va_list) override
+    {
+      opened = true;
+      return 0;
+    }
+
+    virtual int
+    do_close (void) override
+    {
+      opened = false;
+      return 0;
+    }
+
+    virtual ssize_t
+    do_read (void* buf, std::size_t) override
+    {
+      if (ready.wait () == EINTR)
+        {
+          errno = EINTR;
+          return -1;
+        }
+      *static_cast<char*> (buf) = 'x';
+      return 1;
+    }
+
+    virtual ssize_t
+    do_write (const void*, std::size_t nbyte) override
+    {
+      return static_cast<ssize_t> (nbyte);
+    }
+
+    virtual int
+    do_vioctl (int, std::va_list) override
+    {
+      return 0;
+    }
+
+    virtual void
+    do_sync (void) override
+    {
+    }
+  };
+
+#pragma GCC diagnostic pop
+
+  void*
+  blocked_read_thread (void* arg)
+  {
+    char ch = 0;
+    cancel_stage = 1;
+    __posix_cancellable_read (*static_cast<int*> (arg), &ch, 1);
+    cancel_stage = 2;
+    return nullptr;
+  }
+
+#endif // !defined(OS_IS_CROSS_BUILD)
+
+  // The file functions, with a request pending; `arg` selects one.
+  void*
+  pending_file_thread (void* arg)
+  {
+    pthread_cancel (pthread_self ());
+
+    // Neither stdio nor the functions used by it are cancellation points.
+    printf ("%s", "");
+    fflush (stdout);
+    cancel_stage = 1;
+
+#if defined(OS_IS_CROSS_BUILD)
+    switch (reinterpret_cast<std::intptr_t> (arg))
+      {
+      case 0:
+        open ("none", O_RDONLY);
+        break;
+      case 1:
+        close (-1);
+        break;
+      case 2:
+        read (-1, nullptr, 0);
+        break;
+      case 3:
+        write (-1, nullptr, 0);
+        break;
+      case 4:
+        fsync (-1);
+        break;
+      default:
+        fdatasync (-1);
+        break;
+      }
+#else
+    switch (reinterpret_cast<std::intptr_t> (arg))
+      {
+      case 0:
+        __posix_cancellable_open ("none", O_RDONLY);
+        break;
+      case 1:
+        __posix_cancellable_close (-1);
+        break;
+      case 2:
+        __posix_cancellable_read (-1, nullptr, 0);
+        break;
+      case 3:
+        __posix_cancellable_write (-1, nullptr, 0);
+        break;
+      case 4:
+        __posix_cancellable_fsync (-1);
+        break;
+      default:
+        __posix_cancellable_fdatasync (-1);
+        break;
+      }
+#endif // defined(OS_IS_CROSS_BUILD)
+
+    cancel_stage = 2;
+    return nullptr;
+  }
+
+  // The file functions which POSIX requires to be cancellation points.
+  int
+  test_file_cancellation (void)
+  {
+    int failures = 0;
+    pthread_t th;
+    void* res = nullptr;
+
+    static const char* const names[]
+        = { "open", "close", "read", "write", "fsync", "fdatasync" };
+    for (std::intptr_t i = 0; i < 6; ++i)
+      {
+        cancel_stage = 0;
+        pthread_create (&th, nullptr, pending_file_thread,
+                        reinterpret_cast<void*> (i));
+        pthread_join (th, &res);
+        failures += check (
+            names[i], res == PTHREAD_CANCELED && cancel_stage == 1 ? 0 : 1, 0);
+      }
+
+#if !defined(OS_IS_CROSS_BUILD)
+    posix::file_descriptors_manager fdm{ 1 };
+    posix::char_device_implementable<waiting_impl> dev{ "waiting" };
+    int fd = __posix_cancellable_open ("/dev/waiting", O_RDONLY);
+    failures += check ("open the device", fd >= 0 ? 0 : 1, 0);
+
+    if (fd >= 0)
+      {
+        cancel_stage = 0;
+        pthread_create (&th, nullptr, blocked_read_thread, &fd);
+        wait_stage (1);
+        pthread_cancel (th);
+        // Without the interruption, the read remains blocked; release it, so
+        // that the test ends.
+        rtos::sysclock.sleep_for (2);
+        dev.impl ().ready.post ();
+        pthread_join (th, &res);
+        failures
+            += check ("blocked read cancelled",
+                      res == PTHREAD_CANCELED && cancel_stage == 1 ? 0 : 1, 0);
+        dev.impl ().ready.reset ();
+        failures
+            += check ("close the device", __posix_cancellable_close (fd), 0);
+      }
+#endif // !defined(OS_IS_CROSS_BUILD)
+
+    return failures;
+  }
+
   int
   test_cancellation_defects (void)
   {
@@ -4139,6 +4334,7 @@ test_unit_posix_layer (void)
   failures += test_spinlocks ();
   failures += test_cancellation ();
   failures += test_cancellation_defects ();
+  failures += test_file_cancellation ();
   failures += test_once_defects ();
   failures += test_timer_defects ();
   // Last, since it moves the system clock by months.
