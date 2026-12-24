@@ -40,6 +40,7 @@
 #include <pthread.h>
 
 #include <cmsis-plus/posix-layer/time.h>
+#include <unistd.h>
 
 #include <sys/time.h>
 #else
@@ -47,6 +48,8 @@
 // to the prefixed ones, with a header which must come after all the system
 // headers.
 #include <cmsis-plus/posix-layer/redefinitions.h>
+
+#include <cmsis-plus/posix-io/types.h>
 #endif
 
 // ----------------------------------------------------------------------------
@@ -1147,6 +1150,102 @@ namespace
     return failures;
   }
 
+  // The order in which the threads of the scheduling test ran.
+  int run_order[4];
+  int run_count = 0;
+
+  void*
+  note_run (void* arg)
+  {
+    run_order[run_count++]
+        = static_cast<int> (reinterpret_cast<std::intptr_t> (arg));
+    return nullptr;
+  }
+
+  void
+  create_at (pthread_t& th, int prio, int number)
+  {
+    pthread_attr_t attr;
+    pthread_attr_init (&attr);
+    pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED);
+    sched_param param{};
+    param.sched_priority = prio;
+    pthread_attr_setschedparam (&attr, &param);
+    pthread_create (
+        &th, &attr, note_run,
+        reinterpret_cast<void*> (static_cast<std::intptr_t> (number)));
+    pthread_attr_destroy (&attr);
+  }
+
+  // Regression: pthread_setschedparam() placed a thread whose priority was
+  // lowered at the head of its list, as pthread_setschedprio() does.
+  int
+  test_priority_order (void)
+  {
+    int failures = 0;
+    int policy = 0;
+    sched_param own{};
+    pthread_getschedparam (pthread_self (), &policy, &own);
+    const int low = own.sched_priority - 2;
+
+    enum class change
+    {
+      param_lowered,
+      param_same,
+      prio_lowered
+    };
+
+    for (change c :
+         { change::param_lowered, change::param_same, change::prio_lowered })
+      {
+        run_count = 0;
+        pthread_t first{};
+        pthread_t second{};
+        // The threads have lower priorities, so they do not run yet. The one
+        // which changes is above the other, or before it at its priority.
+        create_at (first, c == change::param_same ? low : low + 1, 1);
+        create_at (second, low, 2);
+
+        sched_param param{};
+        param.sched_priority = low;
+        if (c == change::prio_lowered)
+          {
+            pthread_setschedprio (first, low);
+          }
+        else
+          {
+            pthread_setschedparam (first, policy, &param);
+          }
+        pthread_join (first, nullptr);
+        pthread_join (second, nullptr);
+        failures
+            += check (c == change::prio_lowered ? "setschedprio, at the head"
+                                                : "setschedparam, at the tail",
+                      run_order[0], c == change::prio_lowered ? 1 : 2);
+      }
+
+    // The calling thread lets the others of its priority run.
+    run_count = 0;
+    pthread_t peer{};
+    create_at (peer, own.sched_priority, 1);
+    pthread_setschedparam (pthread_self (), policy, &own);
+    failures += check ("setschedparam of the caller", run_count, 1);
+    pthread_join (peer, nullptr);
+
+#if !defined(OS_IS_CROSS_BUILD)
+    failures += check ("fdatasync, bad descriptor",
+                       __posix_fdatasync (-1) == -1 && errno == EBADF, 1);
+#elif defined(OS_USE_SEMIHOSTING_SYSCALLS)
+    failures += check ("fdatasync, semihosting",
+                       fdatasync (-1) == -1 && errno == ENOSYS, 1);
+#else
+    failures += check ("fdatasync, bad descriptor",
+                       fdatasync (-1) == -1 && errno == EBADF, 1);
+#endif
+
+    return failures;
+  }
+
   int
   test_threads (void)
   {
@@ -1873,9 +1972,17 @@ namespace
     failures += check ("timer_gettime deleted",
                        timer_gettime (id, &its) == -1 && errno == EINVAL, 1);
 
+    // A null event asks for a signal, and there are no signals.
+    failures += check ("timer_create null event",
+                       timer_create (CLOCK_REALTIME, nullptr, &id) == -1
+                           && errno == EINVAL,
+                       1);
+
     // A timer without notification, deleted while armed.
+    sigevent none = {};
+    none.sigev_notify = SIGEV_NONE;
     failures += check ("timer_create none",
-                       timer_create (CLOCK_REALTIME, nullptr, &id), 0);
+                       timer_create (CLOCK_REALTIME, &none, &id), 0);
     its.it_value = { 10, 0 };
     its.it_interval = { 0, 0 };
     timer_settime (id, 0, &its, nullptr);
@@ -3770,7 +3877,9 @@ namespace
 
     // A relative timer does not expire early: with the current tick partly
     // elapsed, one more is needed.
-    timer_create (CLOCK_MONOTONIC, nullptr, &id);
+    sigevent none = {};
+    none.sigev_notify = SIGEV_NONE;
+    timer_create (CLOCK_MONOTONIC, &none, &id);
     its = {};
     its.it_value.tv_nsec = 5000000;
     its.it_interval.tv_nsec = 5000000;
@@ -3935,6 +4044,7 @@ test_unit_posix_layer (void)
   failures += test_robust ();
   failures += test_mutex_errors ();
   failures += test_abandoned_mutex ();
+  failures += test_priority_order ();
   failures += test_prioceiling ();
   failures += test_thread_attributes ();
   failures += test_threads ();
