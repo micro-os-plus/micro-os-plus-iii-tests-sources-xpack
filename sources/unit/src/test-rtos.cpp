@@ -3752,7 +3752,8 @@ namespace
            && ok;
   }
 
-  // A stalled recursive mutex of a killed thread is released completely.
+  // A stalled recursive mutex of a killed thread remains locked, without an
+  // owner.
   bool
   rb_test_stalled (const char* name)
   {
@@ -3764,18 +3765,25 @@ namespace
     thread th{ "th-rb-6", rb_owner_func, &a, attr };
     th.kill ();
 
-    result_t res = mx.timed_lock (rb_rescue_ticks);
-    if (res != result::ok)
+    bool ok = rb_check (name, "timed_lock() of a stalled mutex",
+                        mx.timed_lock (rb_rescue_ticks), ETIMEDOUT)
+              && rb_check (name, "try_lock() of a stalled mutex",
+                           mx.try_lock (), EWOULDBLOCK)
+              && rb_check (name, "unlock() of a stalled mutex", mx.unlock (),
+                           EPERM);
+    if (mx.owner () != nullptr)
       {
-        // Still owned by the thread which does not exist.
-        mx.reset ();
+        printf ("%s - robust mutex, a stalled mutex kept its owner\n", name);
+        ok = false;
       }
-    else
-      {
-        mx.unlock ();
-      }
-    return rb_check (name, "timed_lock() of a stalled recursive mutex", res,
-                     result::ok);
+
+    // It can be used again after a reset.
+    mx.reset ();
+    return rb_check (name, "try_lock() after reset()", mx.try_lock (),
+                     result::ok)
+           && rb_check (name, "unlock() after reset()", mx.unlock (),
+                        result::ok)
+           && ok;
   }
 
   int
@@ -4129,9 +4137,12 @@ namespace
         th2.join ();
         ret |= pi_check (name, c.what, crt, prio);
         ret |= pi_check_result (name, c.what, a1.res, c.expected);
+        // The mutex of the killed thread in case 2 remains locked, and the
+        // wait for it times out.
         ret |= pi_check_result (name, c.what, a2.res,
-                                (i == 3) ? result_t{ ENOTRECOVERABLE }
-                                         : result_t{ result::ok });
+                                (i == 3)   ? result_t{ ENOTRECOVERABLE }
+                                : (i == 2) ? result_t{ ETIMEDOUT }
+                                           : result_t{ result::ok });
         ++i;
       }
     return ret;

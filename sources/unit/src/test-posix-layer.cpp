@@ -1098,6 +1098,53 @@ namespace
     return failures;
   }
 
+  // Lock the mutex, keep it for a while, and end without unlocking it.
+  void*
+  end_owning (void* arg)
+  {
+    pthread_mutex_lock (static_cast<pthread_mutex_t*> (arg));
+    rtos::sysclock.sleep_for (20 * rtos::clock_systick::frequency_hz / 1000);
+    return nullptr;
+  }
+
+  // Regression: a mutex which is not robust was released when its owner
+  // ended, and the debug builds failed an assertion.
+  int
+  test_abandoned_mutex (void)
+  {
+    int failures = 0;
+    for (int type : { PTHREAD_MUTEX_NORMAL, PTHREAD_MUTEX_ERRORCHECK,
+                      PTHREAD_MUTEX_RECURSIVE })
+      {
+        pthread_mutex_t m;
+        pthread_mutexattr_t attr;
+        pthread_mutexattr_init (&attr);
+        pthread_mutexattr_settype (&attr, type);
+        pthread_mutex_init (&m, &attr);
+        pthread_mutexattr_destroy (&attr);
+
+        pthread_t th{};
+        pthread_create (&th, nullptr, end_owning, &m);
+        // Wait until the thread owns the mutex, then wait for the mutex
+        // while the owner ends.
+        rtos::sysclock.sleep_for (5 * rtos::clock_systick::frequency_hz
+                                  / 1000);
+        timespec abstime;
+        clock_gettime (CLOCK_REALTIME, &abstime);
+        add_ms (abstime, 60);
+        failures += check ("wait while the owner ends",
+                           pthread_mutex_timedlock (&m, &abstime), ETIMEDOUT);
+        pthread_join (th, nullptr);
+        failures += check ("trylock after the owner ended",
+                           pthread_mutex_trylock (&m), EBUSY);
+        failures += check ("unlock after the owner ended",
+                           pthread_mutex_unlock (&m), EPERM);
+        failures += check ("destroy after the owner ended",
+                           pthread_mutex_destroy (&m), 0);
+      }
+    return failures;
+  }
+
   int
   test_threads (void)
   {
@@ -3651,6 +3698,7 @@ test_unit_posix_layer (void)
   failures += test_timedlock ();
   failures += test_robust ();
   failures += test_mutex_errors ();
+  failures += test_abandoned_mutex ();
   failures += test_prioceiling ();
   failures += test_thread_attributes ();
   failures += test_threads ();
