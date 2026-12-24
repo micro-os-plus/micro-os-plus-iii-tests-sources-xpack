@@ -1939,6 +1939,235 @@ namespace
     return nullptr;
   }
 
+  // What another thread does with a read-write lock.
+  struct rw_call
+  {
+    pthread_rwlock_t* lock = nullptr;
+    rtos::thread* thread = nullptr;
+    int result = -1;
+    int hold_ticks = 0;
+  };
+
+  // Release the lock, if it was acquired, after the given time.
+  void*
+  rw_finish (rw_call* call, int result)
+  {
+    if (result == 0)
+      {
+        if (call->hold_ticks != 0)
+          {
+            rtos::sysclock.sleep_for (
+                static_cast<rtos::clock::duration_t> (call->hold_ticks));
+          }
+        pthread_rwlock_unlock (call->lock);
+      }
+    call->result = result;
+    return nullptr;
+  }
+
+  void*
+  rw_try_read (void* arg)
+  {
+    rw_call* call = static_cast<rw_call*> (arg);
+    return rw_finish (call, pthread_rwlock_tryrdlock (call->lock));
+  }
+
+  void*
+  rw_read (void* arg)
+  {
+    rw_call* call = static_cast<rw_call*> (arg);
+    return rw_finish (call, pthread_rwlock_rdlock (call->lock));
+  }
+
+  void*
+  rw_write (void* arg)
+  {
+    rw_call* call = static_cast<rw_call*> (arg);
+    call->thread = &rtos::this_thread::thread ();
+    return rw_finish (call, pthread_rwlock_wrlock (call->lock));
+  }
+
+  // Gives up after 60 ms.
+  void*
+  rw_timed_write (void* arg)
+  {
+    rw_call* call = static_cast<rw_call*> (arg);
+    timespec abstime;
+    clock_gettime (CLOCK_MONOTONIC, &abstime);
+    add_ms (abstime, 60);
+    return rw_finish (call, pthread_rwlock_clockwrlock (
+                                call->lock, CLOCK_MONOTONIC, &abstime));
+  }
+
+  void*
+  rw_unlock_of_another (void* arg)
+  {
+    rw_call* call = static_cast<rw_call*> (arg);
+    call->result = pthread_rwlock_unlock (call->lock);
+    return nullptr;
+  }
+
+  // Stacks for the tests with several threads at a time, which would
+  // otherwise need more system memory than some platforms have.
+  constexpr std::size_t rw_stack_bytes = rtos::port::stack::default_size_bytes;
+  alignas (8) unsigned char rw_stacks[3][rw_stack_bytes];
+
+  pthread_t
+  create_at (int priority, void* (*func) (void*), rw_call& call,
+             void* stack = nullptr)
+  {
+    pthread_attr_t attr;
+    pthread_attr_init (&attr);
+    pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED);
+    sched_param param{};
+    param.sched_priority = priority;
+    pthread_attr_setschedparam (&attr, &param);
+    if (stack != nullptr)
+      {
+        pthread_attr_setstack (&attr, stack, rw_stack_bytes);
+      }
+    pthread_t th{};
+    check ("create at a priority", pthread_create (&th, &attr, func, &call),
+           0);
+    pthread_attr_destroy (&attr);
+    return th;
+  }
+
+  // The result of an operation done by a thread of a given priority.
+  int
+  run_at (int priority, void* (*func) (void*), pthread_rwlock_t& lock)
+  {
+    rw_call call;
+    call.lock = &lock;
+    pthread_join (create_at (priority, func, call), nullptr);
+    return call.result;
+  }
+
+  // Regressions: a thread which held a read lock deadlocked when it asked
+  // for it again while a writer waited, and any waiting writer stopped a
+  // reader, even one of higher priority.
+  int
+  test_rwlock_readers (void)
+  {
+    int failures = 0;
+    int policy = 0;
+    sched_param param{};
+    pthread_getschedparam (pthread_self (), &policy, &param);
+    const int normal = param.sched_priority;
+
+#if defined(OS_IS_CROSS_BUILD)
+    const std::size_t allocated
+        = estd::pmr::get_default_resource ()->allocated_bytes ();
+#endif // defined(OS_IS_CROSS_BUILD)
+
+    pthread_rwlock_t rw;
+    pthread_rwlock_init (&rw, nullptr);
+    failures += check ("read", pthread_rwlock_rdlock (&rw), 0);
+
+    // A writer of lower priority waits.
+    rw_call writer;
+    writer.lock = &rw;
+    pthread_t writer_thread = create_at (normal - 2, rw_write, writer);
+    rtos::sysclock.sleep_for (5);
+
+    int res = pthread_rwlock_tryrdlock (&rw);
+    failures += check ("nested tryrdlock", res, 0);
+    if (res == 0)
+      {
+        pthread_rwlock_unlock (&rw);
+      }
+    timespec abstime;
+    clock_gettime (CLOCK_REALTIME, &abstime);
+    add_ms (abstime, 30);
+    res = pthread_rwlock_timedrdlock (&rw, &abstime);
+    failures += check ("nested timedrdlock", res, 0);
+    if (res == 0)
+      {
+        pthread_rwlock_unlock (&rw);
+      }
+
+    failures += check ("reader below the writer",
+                       run_at (normal - 3, rw_try_read, rw), EBUSY);
+    failures += check ("reader equal to the writer",
+                       run_at (normal - 2, rw_try_read, rw), EBUSY);
+    failures += check ("reader above the writer",
+                       run_at (normal - 1, rw_try_read, rw), 0);
+    failures += check ("unlock of another reader",
+                       run_at (normal - 1, rw_unlock_of_another, rw), EPERM);
+    failures += check ("writer still waits", writer.result, -1);
+    pthread_rwlock_unlock (&rw);
+    pthread_join (writer_thread, nullptr);
+    failures += check ("writer ran", writer.result, 0);
+
+    // A reader blocked by a writer is woken when that writer gives up, even
+    // if a writer of lower priority still waits.
+    pthread_rwlock_rdlock (&rw);
+    rw_call high;
+    rw_call low;
+    rw_call middle;
+    high.lock = low.lock = middle.lock = &rw;
+    pthread_t high_thread
+        = create_at (normal - 1, rw_timed_write, high, rw_stacks[0]);
+    pthread_t middle_thread
+        = create_at (normal - 2, rw_read, middle, rw_stacks[1]);
+    pthread_t low_thread = create_at (normal - 3, rw_write, low, rw_stacks[2]);
+    rtos::sysclock.sleep_for (10);
+    failures += check ("reader blocked by the writer", middle.result, -1);
+    rtos::sysclock.sleep_for (100);
+    failures += check ("high writer gave up", high.result, ETIMEDOUT);
+    failures += check ("reader woken", middle.result, 0);
+    pthread_rwlock_unlock (&rw);
+    pthread_join (high_thread, nullptr);
+    pthread_join (middle_thread, nullptr);
+    pthread_join (low_thread, nullptr);
+    failures += check ("low writer ran", low.result, 0);
+
+    // Several readers at the same time.
+    rw_call first;
+    rw_call second;
+    first.lock = second.lock = &rw;
+    first.hold_ticks = second.hold_ticks = 20;
+    pthread_rwlock_rdlock (&rw);
+    pthread_t first_thread = create_at (normal + 1, rw_read, first);
+    pthread_t second_thread = create_at (normal + 1, rw_read, second);
+    pthread_rwlock_unlock (&rw);
+    failures += check ("trywrlock with two readers",
+                       pthread_rwlock_trywrlock (&rw), EBUSY);
+    pthread_join (first_thread, nullptr);
+    pthread_join (second_thread, nullptr);
+    failures += check ("first reader", first.result, 0);
+    failures += check ("second reader", second.result, 0);
+
+    // A writer which is killed while it waits.
+    pthread_rwlock_rdlock (&rw);
+    rw_call victim;
+    victim.lock = &rw;
+    pthread_t victim_thread = create_at (normal - 1, rw_write, victim);
+    rtos::sysclock.sleep_for (5);
+    if (victim.thread == nullptr)
+      {
+        return failures + check ("the writer to kill runs", 0, 1);
+      }
+    victim.thread->kill ();
+    pthread_join (victim_thread, nullptr);
+    failures += check ("reader after the writer was killed",
+                       run_at (normal - 2, rw_try_read, rw), 0);
+    pthread_rwlock_unlock (&rw);
+    failures += check ("destroy after the writer was killed",
+                       pthread_rwlock_destroy (&rw), 0);
+
+#if defined(OS_IS_CROSS_BUILD)
+    failures += check ("rwlock memory released",
+                       estd::pmr::get_default_resource ()->allocated_bytes ()
+                               == allocated
+                           ? 0
+                           : 1,
+                       0);
+#endif // defined(OS_IS_CROSS_BUILD)
+
+    return failures;
+  }
+
   int
   test_rwlocks (void)
   {
@@ -2007,8 +2236,11 @@ namespace
       }
     rtos::sysclock.sleep_for (20);
     failures += check ("writer waits", rw_progress, 1);
-    failures += check ("reader waits for the writer",
-                       pthread_rwlock_tryrdlock (&static_rwlock), EBUSY);
+    failures += check (
+        "reader waits for the writer",
+        run_at (static_cast<int> (rtos::this_thread::thread ().priority ()),
+                rw_try_read, static_rwlock),
+        EBUSY);
     pthread_rwlock_unlock (&static_rwlock);
     pthread_join (th, nullptr);
     failures += check ("writer ran", rw_progress, 2);
@@ -2518,6 +2750,9 @@ namespace
     pthread_key_t key{};
     int result = -1;
     int self_is_null = 0;
+    pthread_rwlock_t* read_lock = nullptr;
+    int read_result = -1;
+    int reserved = 0;
   };
 
   void*
@@ -2527,6 +2762,14 @@ namespace
     call->start.wait ();
     call->result = pthread_setspecific (call->key, call);
     call->self_is_null = pthread_self () == pthread_t{} ? 1 : 0;
+    if (call->read_lock != nullptr)
+      {
+        call->read_result = pthread_rwlock_rdlock (call->read_lock);
+        if (call->read_result == 0)
+          {
+            pthread_rwlock_unlock (call->read_lock);
+          }
+      }
     return nullptr;
   }
 
@@ -2553,6 +2796,12 @@ namespace
     pthread_rwlock_t rwlock;
     pthread_rwlock_t lazy_rwlock = PTHREAD_RWLOCK_INITIALIZER;
 
+    // A lock which already has a reader.
+    pthread_rwlock_t held_lock;
+    pthread_rwlock_init (&held_lock, nullptr);
+    pthread_rwlock_rdlock (&held_lock);
+    core_call.read_lock = &held_lock;
+
     exhaust_memory (resource);
     const int barrier_result = pthread_barrier_init (&barrier, nullptr, 1);
     const int rwlock_result = pthread_rwlock_init (&rwlock, nullptr);
@@ -2574,6 +2823,11 @@ namespace
                        core_call.result, ENOMEM);
     failures += check ("self of a core thread without memory",
                        core_call.self_is_null, 0);
+
+    failures += check ("further reader without memory", core_call.read_result,
+                       EAGAIN);
+    pthread_rwlock_unlock (&held_lock);
+    pthread_rwlock_destroy (&held_lock);
 
     failures += check ("static rwlock after the failure",
                        pthread_rwlock_rdlock (&lazy_rwlock), 0);
@@ -3266,6 +3520,7 @@ test_unit_posix_layer (void)
   failures += test_keys ();
   failures += test_barriers ();
   failures += test_rwlocks ();
+  failures += test_rwlock_readers ();
   failures += test_spinlocks ();
   failures += test_cancellation ();
   failures += test_cancellation_defects ();
