@@ -3185,8 +3185,10 @@ namespace
     const int static_result = pthread_rwlock_rdlock (&lazy_rwlock);
     layer_call.start.post ();
     core_call.start.post ();
-    pthread_join (th, nullptr);
+    // The core thread first: the join of the other one frees its memory,
+    // which must not happen before all the checks without memory are done.
     core.join ();
+    pthread_join (th, nullptr);
     while (release_memory_block (resource))
       {
       }
