@@ -845,6 +845,130 @@ namespace
     return failures;
   }
 
+  // A thread of the layer which ends with the function of the core.
+  void*
+  core_exit_func (void* arg)
+  {
+    pthread_setspecific (*static_cast<pthread_key_t*> (arg), arg);
+    rtos::this_thread::exit (arg);
+  }
+
+  // Regression: a thread of the layer which called this_thread::exit() did
+  // not call the destructors of the keys, and never released its values.
+  int
+  test_core_exit (void)
+  {
+    int failures = 0;
+    pthread_key_t key{};
+    pthread_key_create (&key, native_destructor);
+    native_destroyed = 0;
+#if defined(OS_IS_CROSS_BUILD)
+    const std::size_t allocated
+        = estd::pmr::get_default_resource ()->allocated_bytes ();
+#endif // defined(OS_IS_CROSS_BUILD)
+
+    pthread_t th{};
+    void* value = nullptr;
+    failures += check ("create a thread which exits",
+                       pthread_create (&th, nullptr, core_exit_func, &key), 0);
+    failures += check ("join it", pthread_join (th, &value), 0);
+    failures += check ("exit value", value == &key ? 0 : 1, 0);
+    failures += check ("exit, destructor calls", native_destroyed, 1);
+#if defined(OS_IS_CROSS_BUILD)
+    failures += check ("exit, memory released",
+                       estd::pmr::get_default_resource ()->allocated_bytes ()
+                               == allocated
+                           ? 0
+                           : 1,
+                       0);
+#endif // defined(OS_IS_CROSS_BUILD)
+
+    pthread_key_delete (key);
+    return failures;
+  }
+
+  // A minimum stack size for the test, which is below the default one, and
+  // large enough to run a thread.
+  constexpr std::size_t small_stack_bytes
+      = rtos::port::stack::min_size_bytes > 1792
+            ? rtos::port::stack::min_size_bytes
+            : 1792;
+
+  // With room for a misaligned address.
+  alignas (8) unsigned char small_stack[small_stack_bytes + 16];
+
+  struct stack_probe
+  {
+    std::uintptr_t address = 0;
+    std::size_t size = 0;
+  };
+
+  void*
+  stack_probe_func (void* arg)
+  {
+    stack_probe* probe = static_cast<stack_probe*> (arg);
+    volatile int local = 0;
+    probe->address = reinterpret_cast<std::uintptr_t> (&local);
+    probe->size = rtos::this_thread::thread ().stack ().size ();
+    return nullptr;
+  }
+
+  // Regression: a stack of exactly the minimum size was ignored, and one of
+  // the default size was used.
+  int
+  test_minimum_stack (void)
+  {
+    int failures = 0;
+    const std::size_t minimum
+        = rtos::thread::stack::min_size (small_stack_bytes);
+    const auto low = reinterpret_cast<std::uintptr_t> (small_stack);
+
+    pthread_attr_t attr;
+    pthread_attr_init (&attr);
+    failures += check (
+        "setstack, misaligned",
+        pthread_attr_setstack (&attr, small_stack + 1, small_stack_bytes),
+        EINVAL);
+    failures += check (
+        "setstack, misaligned, with room",
+        pthread_attr_setstack (&attr, small_stack + 1, small_stack_bytes + 8),
+        0);
+    failures += check (
+        "setstack of the minimum size",
+        pthread_attr_setstack (&attr, small_stack, small_stack_bytes), 0);
+
+    pthread_t th{};
+    stack_probe probe;
+    failures
+        += check ("create on it",
+                  pthread_create (&th, &attr, stack_probe_func, &probe), 0);
+    pthread_join (th, nullptr);
+    failures += check (
+        "runs on it",
+        probe.address >= low && probe.address < low + small_stack_bytes ? 0
+                                                                        : 1,
+        0);
+    pthread_attr_destroy (&attr);
+
+    // A stack of this size allocated by the system.
+    pthread_attr_init (&attr);
+    failures
+        += check ("setstacksize, minimum",
+                  pthread_attr_setstacksize (&attr, small_stack_bytes), 0);
+    probe = stack_probe{};
+    failures
+        += check ("create with it",
+                  pthread_create (&th, &attr, stack_probe_func, &probe), 0);
+    pthread_join (th, nullptr);
+    failures += check (
+        "allocated with the minimum size",
+        probe.size != 0 && probe.size <= small_stack_bytes ? 0 : 1, 0);
+    pthread_attr_destroy (&attr);
+
+    rtos::thread::stack::min_size (minimum);
+    return failures;
+  }
+
   int
   test_threads (void)
   {
@@ -3075,6 +3199,8 @@ test_unit_posix_layer (void)
   failures += test_threads ();
   failures += test_early_join ();
   failures += test_native_threads ();
+  failures += test_core_exit ();
+  failures += test_minimum_stack ();
   failures += test_once ();
   failures += test_cond_attributes ();
   failures += test_cond ();
