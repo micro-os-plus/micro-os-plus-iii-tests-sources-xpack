@@ -444,6 +444,8 @@ namespace
     pthread_mutex_unlock (&shared_mutex);
     failures += check ("not recoverable", pthread_mutex_lock (&shared_mutex),
                        ENOTRECOVERABLE);
+    failures += check ("unlock unrecoverable",
+                       pthread_mutex_unlock (&shared_mutex), EPERM);
     pthread_mutex_destroy (&shared_mutex);
 
     pthread_mutexattr_destroy (&attr);
@@ -1018,6 +1020,81 @@ namespace
     pthread_attr_destroy (&attr);
 
     rtos::thread::stack::min_size (minimum);
+    return failures;
+  }
+
+  void*
+  unlock_of_another (void* arg)
+  {
+    const int res = pthread_mutex_unlock (static_cast<pthread_mutex_t*> (arg));
+    return reinterpret_cast<void*> (static_cast<std::intptr_t> (res));
+  }
+
+  // Regressions: the errors of unlock() and of trylock(), and a recursive
+  // mutex at the limit of its count.
+  int
+  test_mutex_errors (void)
+  {
+    int failures = 0;
+    pthread_mutex_t m;
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init (&attr);
+
+    // A normal mutex.
+    pthread_mutex_init (&m, nullptr);
+    failures += check ("unlock, not locked", pthread_mutex_unlock (&m), EPERM);
+    pthread_mutex_lock (&m);
+    pthread_t th{};
+    void* value = nullptr;
+    pthread_create (&th, nullptr, unlock_of_another, &m);
+    pthread_join (th, &value);
+    failures += check (
+        "unlock, locked by another",
+        static_cast<int> (reinterpret_cast<std::intptr_t> (value)), EPERM);
+    pthread_mutex_unlock (&m);
+    pthread_cond_t cond;
+    pthread_cond_init (&cond, nullptr);
+    failures += check ("wait with a mutex not locked",
+                       pthread_cond_wait (&cond, &m), EPERM);
+    pthread_cond_destroy (&cond);
+    pthread_mutex_destroy (&m);
+
+    pthread_mutexattr_settype (&attr, PTHREAD_MUTEX_ERRORCHECK);
+    pthread_mutex_init (&m, &attr);
+    pthread_mutex_lock (&m);
+    failures += check ("errorcheck trylock, locked by the caller",
+                       pthread_mutex_trylock (&m), EBUSY);
+    pthread_mutex_unlock (&m);
+    pthread_mutex_destroy (&m);
+
+    pthread_mutexattr_settype (&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init (&m, &attr);
+    int locked = 0;
+    while (locked < rtos::mutex::max_count && pthread_mutex_lock (&m) == 0)
+      {
+        ++locked;
+      }
+    failures += check ("recursive locks", locked, rtos::mutex::max_count);
+    failures += check ("recursive trylock at the limit",
+                       pthread_mutex_trylock (&m), EAGAIN);
+    timespec abstime;
+    clock_gettime (CLOCK_REALTIME, &abstime);
+    add_ms (abstime, 20);
+    failures += check ("recursive timedlock at the limit",
+                       pthread_mutex_timedlock (&m, &abstime), EAGAIN);
+    abstime.tv_nsec = -1;
+    failures += check ("recursive timedlock at the limit, invalid timeout",
+                       pthread_mutex_timedlock (&m, &abstime), EAGAIN);
+    failures += check ("recursive lock at the limit", pthread_mutex_lock (&m),
+                       EAGAIN);
+    while (locked > 0 && pthread_mutex_unlock (&m) == 0)
+      {
+        --locked;
+      }
+    failures += check ("recursive unlocks", locked, 0);
+    pthread_mutex_destroy (&m);
+
+    pthread_mutexattr_destroy (&attr);
     return failures;
   }
 
@@ -3573,6 +3650,7 @@ test_unit_posix_layer (void)
   failures += test_clocks ();
   failures += test_timedlock ();
   failures += test_robust ();
+  failures += test_mutex_errors ();
   failures += test_prioceiling ();
   failures += test_thread_attributes ();
   failures += test_threads ();
