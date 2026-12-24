@@ -1659,8 +1659,10 @@ namespace
     failures += check ("sem_post destroyed",
                        sem_post (&sem) == -1 && errno == EINVAL, 1);
 
-    failures += check ("sem_init pshared",
-                       sem_init (&sem, 1, 0) == -1 && errno == ENOSYS, 1);
+    // A single process: a shared semaphore is a plain one.
+    failures += check ("sem_init pshared", sem_init (&sem, 1, 1), 0);
+    failures += check ("sem_trywait pshared", sem_trywait (&sem), 0);
+    failures += check ("sem_destroy pshared", sem_destroy (&sem), 0);
     failures += check ("sem_init too large",
                        sem_init (&sem, 0, 40000) == -1 && errno == EINVAL, 1);
 
@@ -3465,6 +3467,55 @@ namespace
     return callback_count >= n ? 0 : 1;
   }
 
+  // Regression: disarming did not store the new interval, and rejected an
+  // invalid one.
+  int
+  test_timer_disarm (void)
+  {
+    int failures = 0;
+    timer_t id;
+    sigevent sev = {};
+    sev.sigev_notify = SIGEV_NONE;
+    failures += check ("disarm, create",
+                       timer_create (CLOCK_MONOTONIC, &sev, &id), 0);
+
+    itimerspec its{};
+    its.it_value = { 10, 0 };
+    its.it_interval = { 5, 0 };
+    timer_settime (id, 0, &its, nullptr);
+
+    its.it_value = { 0, 0 };
+    its.it_interval = { 2, 0 };
+    failures += check ("disarm", timer_settime (id, 0, &its, nullptr), 0);
+    itimerspec cur{};
+    timer_gettime (id, &cur);
+    failures += check (
+        "disarmed, value",
+        (cur.it_value.tv_sec == 0 && cur.it_value.tv_nsec == 0) ? 0 : 1, 0);
+    failures += check ("disarmed, interval",
+                       static_cast<int> (cur.it_interval.tv_sec), 2);
+
+    its.it_interval = { 0, -1 };
+    failures += check ("disarm, invalid interval",
+                       timer_settime (id, 0, &its, nullptr), 0);
+    timer_gettime (id, &cur);
+    failures += check ("disarm, invalid interval, stored",
+                       static_cast<int> (cur.it_interval.tv_sec), 0);
+
+    its.it_value = { 1, 0 };
+    failures += check (
+        "arm, invalid interval",
+        timer_settime (id, 0, &its, nullptr) == -1 && errno == EINVAL, 1);
+    timer_delete (id);
+
+    // No thread has this identifier.
+    failures += check ("join PTHREAD_NULL",
+                       pthread_join (PTHREAD_NULL, nullptr), ESRCH);
+    failures += check ("self is not PTHREAD_NULL",
+                       pthread_equal (pthread_self (), PTHREAD_NULL), 0);
+    return failures;
+  }
+
   int
   test_timer_defects (void)
   {
@@ -3716,6 +3767,7 @@ test_unit_posix_layer (void)
   // Before test_timers(), so that the notification thread is not started yet.
   failures += test_no_memory ();
   failures += test_timers ();
+  failures += test_timer_disarm ();
   failures += test_keys ();
   failures += test_barriers ();
   failures += test_rwlocks ();
