@@ -34,6 +34,7 @@
 #include <signal.h>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/utsname.h>
 #include <time.h>
 
 #include <test-unit.h>
@@ -1544,6 +1545,51 @@ namespace
   }
 
 #endif // defined(OS_INCLUDE_RTOS_STATISTICS_THREAD_CPU_CYCLES)
+
+  int
+  test_system (void)
+  {
+    int failures = 0;
+
+    failures
+        += check ("sysconf, threads", sysconf (_SC_THREADS) == 200809L, 1);
+    errno = 0;
+    failures += check ("sysconf, missing option",
+                       sysconf (_SC_MEMLOCK) == -1 && errno == 0, 1);
+    failures += check (
+        "sysconf, keys",
+        sysconf (_SC_THREAD_KEYS_MAX) == OS_INTEGER_POSIX_LAYER_KEYS_MAX, 1);
+    failures
+        += check ("sysconf, clock ticks",
+                  sysconf (_SC_CLK_TCK)
+                      == static_cast<long> (rtos::clock_systick::frequency_hz),
+                  1);
+    errno = 0;
+    failures += check ("sysconf, no fixed limit",
+                       sysconf (_SC_TIMER_MAX) == -1 && errno == 0, 1);
+    failures += check ("sysconf, unknown",
+                       sysconf (-5) == -1 && errno == EINVAL, 1);
+
+    char buf[8];
+    errno = 0;
+    failures
+        += check ("confstr, no value",
+                  confstr (_CS_PATH, buf, sizeof (buf)) == 0 && errno == 0, 1);
+    failures
+        += check ("confstr, unknown",
+                  confstr (-5, buf, sizeof (buf)) == 0 && errno == EINVAL, 1);
+
+    utsname names{};
+    failures += check ("uname", uname (&names), 0);
+    failures
+        += check ("uname, system", strcmp (names.sysname, "micro-os-plus"), 0);
+    failures += check ("uname, release", names.release[0] != '\0', 1);
+    failures += check ("uname, machine", names.machine[0] != '\0', 1);
+    failures
+        += check ("uname, null", uname (nullptr) == -1 && errno == EFAULT, 1);
+
+    return failures;
+  }
 
   int
   test_threads (void)
@@ -4645,6 +4691,7 @@ test_unit_posix_layer (void)
   failures += test_abandoned_mutex ();
   failures += test_priority_order ();
   failures += test_fifo ();
+  failures += test_system ();
 #if defined(OS_INCLUDE_RTOS_STATISTICS_THREAD_CPU_CYCLES)
   failures += test_cpu_time ();
 #endif
