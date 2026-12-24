@@ -20,6 +20,7 @@
 #include <cmsis-plus/rtos/os.h>
 // After os.h, which it needs.
 #include <cmsis-plus/estd/memory_resource>
+#include <cmsis-plus/posix-layer/internal.h>
 
 #include <cerrno>
 #include <climits>
@@ -2805,6 +2806,15 @@ namespace
     rtos::sysclock.sleep_for (10);
   }
 
+  // Store the identifier of a thread of the core, and wait to be killed.
+  void*
+  note_self (void* arg)
+  {
+    *static_cast<pthread_t*> (arg) = pthread_self ();
+    rtos::sysclock.sleep_for (1000);
+    return nullptr;
+  }
+
   int
   test_cancellation (void)
   {
@@ -2856,8 +2866,21 @@ namespace
         pthread_setcanceltype (PTHREAD_CANCEL_ASYNCHRONOUS, nullptr), ENOTSUP);
     failures
         += check ("invalid type", pthread_setcanceltype (99, nullptr), EINVAL);
-    failures += check ("cancel main thread", pthread_cancel (pthread_self ()),
-                       ENOTSUP);
+    // The initial thread can be cancelled; with the cancellation disabled
+    // the request remains pending, and is then discarded.
+    pthread_setcancelstate (PTHREAD_CANCEL_DISABLE, nullptr);
+    failures
+        += check ("cancel main thread", pthread_cancel (pthread_self ()), 0);
+    os::posix_layer::cancellation_reset ();
+    // A thread of the core cannot.
+    {
+      pthread_t core_id{};
+      rtos::thread_inclusive<> core{ "th-posix-self", note_self, &core_id };
+      rtos::sysclock.sleep_for (2);
+      failures
+          += check ("cancel core thread", pthread_cancel (core_id), ENOTSUP);
+      core.kill ();
+    }
     failures += check ("cancel unknown thread", pthread_cancel (0), ESRCH);
     pthread_testcancel (); // Nothing pending.
 
