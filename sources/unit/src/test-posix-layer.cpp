@@ -1440,6 +1440,111 @@ namespace
     return failures;
   }
 
+#if defined(OS_INCLUDE_RTOS_STATISTICS_THREAD_CPU_CYCLES)
+
+  int64_t
+  microseconds (clockid_t clock_id)
+  {
+    timespec ts{};
+    if (clock_gettime (clock_id, &ts) != 0)
+      {
+        return -1;
+      }
+    return static_cast<int64_t> (ts.tv_sec) * 1000000 + ts.tv_nsec / 1000;
+  }
+
+  constexpr int64_t tick_microseconds
+      = 1000000 / rtos::clock_systick::frequency_hz;
+
+  void
+  spin_for_ticks (unsigned int ticks)
+  {
+    const auto end = rtos::sysclock.now () + ticks;
+    while (rtos::sysclock.now () < end)
+      {
+      }
+  }
+
+  sem_t cpu_spun;
+  sem_t cpu_release;
+
+  void*
+  cpu_time_thread (void*)
+  {
+    spin_for_ticks (10);
+    sem_post (&cpu_spun);
+    sem_wait (&cpu_release);
+    return nullptr;
+  }
+
+  int
+  test_cpu_time (void)
+  {
+    int failures = 0;
+
+    const int64_t start = microseconds (CLOCK_THREAD_CPUTIME_ID);
+    spin_for_ticks (10);
+    const int64_t spun = microseconds (CLOCK_THREAD_CPUTIME_ID);
+    rtos::sysclock.sleep_for (10);
+    const int64_t slept = microseconds (CLOCK_THREAD_CPUTIME_ID);
+    failures += check ("cpu time, readable", start >= 0, 1);
+    failures += check ("cpu time, running",
+                       spun - start > 5 * tick_microseconds, 1);
+    failures += check ("cpu time, sleeping",
+                       slept - spun < 5 * tick_microseconds, 1);
+
+    timespec res{};
+    failures += check ("cpu time, resolution",
+                       clock_getres (CLOCK_THREAD_CPUTIME_ID, &res) == 0
+                           && res.tv_nsec > 0,
+                       1);
+    failures += check ("cpu time, cannot be set",
+                       clock_settime (CLOCK_THREAD_CPUTIME_ID, &res) == -1
+                           && errno == EINVAL,
+                       1);
+    sigevent none = {};
+    none.sigev_notify = SIGEV_NONE;
+    timer_t id;
+    failures += check ("cpu time, no timers",
+                       timer_create (CLOCK_THREAD_CPUTIME_ID, &none, &id) == -1
+                           && errno == ENOTSUP,
+                       1);
+
+    clockid_t own{};
+    failures += check ("getcpuclockid, self",
+                       pthread_getcpuclockid (pthread_self (), &own), 0);
+    failures += check ("own clock", microseconds (own) >= slept, 1);
+    failures
+        += check ("getcpuclockid, null",
+                  pthread_getcpuclockid (pthread_self (), nullptr), EINVAL);
+    failures += check ("getcpuclockid, unknown",
+                       pthread_getcpuclockid (0, &own), ESRCH);
+
+    sem_init (&cpu_spun, 0, 0);
+    sem_init (&cpu_release, 0, 0);
+    pthread_t th{};
+    pthread_create (&th, nullptr, cpu_time_thread, nullptr);
+    sem_wait (&cpu_spun);
+    clockid_t other{};
+    failures += check ("getcpuclockid", pthread_getcpuclockid (th, &other), 0);
+    failures += check ("distinct clocks", other != own, 1);
+    const int64_t used = microseconds (other);
+    rtos::sysclock.sleep_for (5);
+    failures += check ("other thread, used", used > 5 * tick_microseconds, 1);
+    failures
+        += check ("other thread, blocked", microseconds (other) == used, 1);
+    sem_post (&cpu_release);
+    pthread_join (th, nullptr);
+    failures += check ("clock of a joined thread",
+                       microseconds (other) == -1 && errno == EINVAL, 1);
+    sem_destroy (&cpu_spun);
+    sem_destroy (&cpu_release);
+
+    return failures;
+  }
+
+#endif // defined(OS_INCLUDE_RTOS_STATISTICS_THREAD_CPU_CYCLES)
+
   int
   test_threads (void)
   {
@@ -4540,6 +4645,9 @@ test_unit_posix_layer (void)
   failures += test_abandoned_mutex ();
   failures += test_priority_order ();
   failures += test_fifo ();
+#if defined(OS_INCLUDE_RTOS_STATISTICS_THREAD_CPU_CYCLES)
+  failures += test_cpu_time ();
+#endif
   failures += test_not_implemented ();
   failures += test_stream_locks ();
   failures += test_prioceiling ();
