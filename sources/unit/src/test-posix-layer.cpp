@@ -40,6 +40,8 @@
 #include <pthread.h>
 
 #include <cmsis-plus/posix-layer/time.h>
+
+#include <sys/time.h>
 #else
 // On a host, the C library defines the standard names, so they are mapped
 // to the prefixed ones, with a header which must come after all the system
@@ -3516,6 +3518,189 @@ namespace
     return failures;
   }
 
+  // The seconds by which the helper thread moves CLOCK_REALTIME.
+  int clock_step = 0;
+
+  void
+  set_clock_by (int seconds)
+  {
+    timespec ts{};
+    clock_gettime (CLOCK_REALTIME, &ts);
+    ts.tv_sec += seconds;
+    clock_settime (CLOCK_REALTIME, &ts);
+  }
+
+  void*
+  step_clock (void*)
+  {
+    rtos::sysclock.sleep_for (30 * rtos::clock_systick::frequency_hz / 1000);
+    set_clock_by (clock_step);
+    return nullptr;
+  }
+
+  enum class wait_kind
+  {
+    semaphore,
+    mutex,
+    condition,
+    rwlock,
+    sleep
+  };
+
+  // Wait until `seconds` from now, on CLOCK_REALTIME, while the clock is
+  // moved by `step` seconds; return the milliseconds which the wait took.
+  int
+  wait_while_clock_set (wait_kind kind, int seconds, int step, int expected,
+                        int& failures)
+  {
+    sem_t sem;
+    sem_init (&sem, 0, 0);
+    pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+    pthread_rwlock_t rw = PTHREAD_RWLOCK_INITIALIZER;
+    if (kind == wait_kind::mutex || kind == wait_kind::condition)
+      {
+        pthread_mutex_lock (&mutex);
+      }
+    if (kind == wait_kind::rwlock)
+      {
+        pthread_rwlock_rdlock (&rw);
+      }
+
+    clock_step = step;
+    pthread_t th{};
+    pthread_create (&th, nullptr, step_clock, nullptr);
+    timespec abstime{};
+    clock_gettime (CLOCK_REALTIME, &abstime);
+    abstime.tv_sec += seconds;
+    const auto start = rtos::sysclock.now ();
+
+    int res = 0;
+    if (kind == wait_kind::semaphore)
+      {
+        res = sem_timedwait (&sem, &abstime) == 0 ? 0 : errno;
+      }
+    else if (kind == wait_kind::mutex)
+      {
+        // A mutex which is not recursive, locked by the caller.
+        res = pthread_mutex_timedlock (&mutex, &abstime);
+      }
+    else if (kind == wait_kind::condition)
+      {
+        res = pthread_cond_timedwait (&cond, &mutex, &abstime);
+      }
+    else if (kind == wait_kind::rwlock)
+      {
+        res = pthread_rwlock_timedwrlock (&rw, &abstime);
+      }
+    else
+      {
+        // Returns zero when the time is reached.
+        res = clock_nanosleep (CLOCK_REALTIME, TIMER_ABSTIME, &abstime,
+                               nullptr);
+      }
+
+    const auto ticks = rtos::sysclock.now () - start;
+    pthread_join (th, nullptr);
+    set_clock_by (-step);
+    failures += check ("wait while the clock is set", res, expected);
+
+    if (kind == wait_kind::mutex || kind == wait_kind::condition)
+      {
+        pthread_mutex_unlock (&mutex);
+      }
+    if (kind == wait_kind::rwlock)
+      {
+        pthread_rwlock_unlock (&rw);
+      }
+    pthread_rwlock_destroy (&rw);
+    pthread_cond_destroy (&cond);
+    pthread_mutex_destroy (&mutex);
+    sem_destroy (&sem);
+    return static_cast<int> (ticks * 1000 / rtos::clock_systick::frequency_hz);
+  }
+
+  // Regression: the absolute waits and timers did not follow the changes of
+  // CLOCK_REALTIME, and time() ignored them.
+  int
+  test_clock_set (void)
+  {
+    int failures = 0;
+
+    // Forward, past the deadline: the wait ends at once.
+    for (wait_kind kind :
+         { wait_kind::semaphore, wait_kind::mutex, wait_kind::condition,
+           wait_kind::rwlock, wait_kind::sleep })
+      {
+        const int ms = wait_while_clock_set (
+            kind, 3, 1000, kind == wait_kind::sleep ? 0 : ETIMEDOUT, failures);
+        failures += check ("expired when the clock was set forward",
+                           ms < 1000 ? 0 : ms, 0);
+      }
+
+    // Backwards: the deadline is later.
+    const int ms = wait_while_clock_set (wait_kind::semaphore, 1, -1,
+                                         ETIMEDOUT, failures);
+    failures += check ("delayed when the clock was set back",
+                       ms > 1500 ? 0 : ms, 0);
+
+    // The timers.
+    sigevent sev = {};
+    sev.sigev_notify = SIGEV_NONE;
+    timer_t absolute;
+    timer_t relative;
+    timer_create (CLOCK_REALTIME, &sev, &absolute);
+    timer_create (CLOCK_REALTIME, &sev, &relative);
+    itimerspec its{};
+    clock_gettime (CLOCK_REALTIME, &its.it_value);
+    its.it_value.tv_sec += 100;
+    timer_settime (absolute, TIMER_ABSTIME, &its, nullptr);
+    its.it_value = { 100, 0 };
+    timer_settime (relative, 0, &its, nullptr);
+
+    set_clock_by (90);
+    itimerspec cur{};
+    timer_gettime (absolute, &cur);
+    failures += check ("absolute timer moved",
+                       (cur.it_value.tv_sec >= 8 && cur.it_value.tv_sec <= 10)
+                           ? 0
+                           : static_cast<int> (cur.it_value.tv_sec),
+                       0);
+    timer_gettime (relative, &cur);
+    failures += check ("relative timer not moved",
+                       cur.it_value.tv_sec >= 98 ? 0 : 1, 0);
+
+    set_clock_by (20);
+    rtos::sysclock.sleep_for (5);
+    timer_gettime (absolute, &cur);
+    failures += check (
+        "absolute timer expired",
+        (cur.it_value.tv_sec == 0 && cur.it_value.tv_nsec == 0) ? 0 : 1, 0);
+    set_clock_by (-110);
+    timer_delete (absolute);
+    timer_delete (relative);
+
+#if defined(OS_IS_CROSS_BUILD)
+    // The functions of the C library tell the same time.
+    timespec saved{};
+    clock_gettime (CLOCK_REALTIME, &saved);
+    const timespec then{ 1700000000, 0 };
+    clock_settime (CLOCK_REALTIME, &then);
+    const time_t seconds = time (nullptr);
+    failures
+        += check ("time() after clock_settime()",
+                  (seconds >= 1700000000 && seconds <= 1700000002) ? 0 : 1, 0);
+    timeval tv{};
+    gettimeofday (&tv, nullptr);
+    failures += check (
+        "gettimeofday() after clock_settime()",
+        (tv.tv_sec >= 1700000000 && tv.tv_sec <= 1700000002) ? 0 : 1, 0);
+    clock_settime (CLOCK_REALTIME, &saved);
+#endif // defined(OS_IS_CROSS_BUILD)
+
+    return failures;
+  }
+
   int
   test_timer_defects (void)
   {
@@ -3768,6 +3953,7 @@ test_unit_posix_layer (void)
   failures += test_no_memory ();
   failures += test_timers ();
   failures += test_timer_disarm ();
+  failures += test_clock_set ();
   failures += test_keys ();
   failures += test_barriers ();
   failures += test_rwlocks ();
