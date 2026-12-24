@@ -625,7 +625,11 @@ namespace
     pthread_attr_getschedpolicy (&attr, &v);
     failures += check ("fifo runs as rr", v, SCHED_RR);
     failures += check ("setschedpolicy invalid",
-                       pthread_attr_setschedpolicy (&attr, 99), EINVAL);
+                       pthread_attr_setschedpolicy (&attr, 99), ENOTSUP);
+    failures += check ("setschedpolicy other",
+                       pthread_attr_setschedpolicy (&attr, SCHED_OTHER), 0);
+    pthread_attr_getschedpolicy (&attr, &v);
+    failures += check ("other is reported", v, SCHED_OTHER);
 
     pthread_attr_getscope (&attr, &v);
     failures += check ("default scope", v, PTHREAD_SCOPE_SYSTEM);
@@ -1339,7 +1343,28 @@ namespace
                        mine.sched_priority);
     failures += check ("policy is reported as rr", policy, SCHED_RR);
     failures += check ("setschedparam, bad policy",
-                       pthread_setschedparam (me, 99, &mine), EINVAL);
+                       pthread_setschedparam (me, 99, &mine), ENOTSUP);
+
+    // SCHED_OTHER is reported as set, and inherited.
+    failures += check ("setschedparam other",
+                       pthread_setschedparam (me, SCHED_OTHER, &mine), 0);
+    pthread_getschedparam (me, &policy, &param);
+    failures += check ("policy is other", policy, SCHED_OTHER);
+    thread_policy = -1;
+    pthread_create (&th, nullptr, self_func, nullptr);
+    pthread_join (th, nullptr);
+    failures += check ("other is inherited", thread_policy, SCHED_OTHER);
+
+    // The explicit policy of the attributes is used.
+    pthread_attr_setschedpolicy (&attr, SCHED_RR);
+    pthread_create (&th, &attr, self_func, nullptr);
+    pthread_join (th, nullptr);
+    failures += check ("explicit rr", thread_policy, SCHED_RR);
+    pthread_setschedparam (me, SCHED_RR, &mine);
+    pthread_attr_setschedpolicy (&attr, SCHED_OTHER);
+    pthread_create (&th, &attr, self_func, nullptr);
+    pthread_join (th, nullptr);
+    failures += check ("explicit other", thread_policy, SCHED_OTHER);
     failures += check ("setschedprio, bad priority",
                        pthread_setschedprio (me, 1), EINVAL);
     failures += check ("setschedprio, unknown", pthread_setschedprio (0, 100),
@@ -1807,6 +1832,12 @@ namespace
     failures
         += check ("invalid policy min",
                   sched_get_priority_min (99) == -1 && errno == EINVAL, 1);
+    failures += check ("same range for other",
+                       sched_get_priority_max (SCHED_OTHER) == max
+                               && sched_get_priority_min (SCHED_OTHER) == min
+                           ? 0
+                           : 1,
+                       0);
 
     timespec interval;
     failures += check ("sched_rr_get_interval",
