@@ -30,6 +30,7 @@
 #include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
+#include <sys/mman.h>
 #include <time.h>
 
 #include <test-unit.h>
@@ -1179,6 +1180,40 @@ namespace
         &th, &attr, note_run,
         reinterpret_cast<void*> (static_cast<std::intptr_t> (number)));
     pthread_attr_destroy (&attr);
+  }
+
+  // The functions which are declared, but not implemented.
+  int
+  test_not_implemented (void)
+  {
+    int failures = 0;
+    int memory = 0;
+
+    errno = 0;
+    failures += check ("ftrylockfile", ftrylockfile (stdout), ENOSYS);
+    errno = 0;
+    flockfile (stdout);
+    failures += check ("flockfile", errno, ENOSYS);
+    errno = 0;
+    funlockfile (stdout);
+    failures += check ("funlockfile", errno, ENOSYS);
+
+    errno = 0;
+    failures += check (
+        "mlock", mlock (&memory, sizeof (memory)) == -1 && errno == ENOSYS, 1);
+    errno = 0;
+    failures += check (
+        "munlock", munlock (&memory, sizeof (memory)) == -1 && errno == ENOSYS,
+        1);
+    errno = 0;
+    failures += check (
+        "mlockall",
+        mlockall (MCL_CURRENT | MCL_FUTURE) == -1 && errno == ENOSYS, 1);
+    errno = 0;
+    failures
+        += check ("munlockall", munlockall () == -1 && errno == ENOSYS, 1);
+
+    return failures;
   }
 
   // Regression: pthread_setschedparam() placed a thread whose priority was
@@ -4076,6 +4111,7 @@ test_unit_posix_layer (void)
   failures += test_mutex_errors ();
   failures += test_abandoned_mutex ();
   failures += test_priority_order ();
+  failures += test_not_implemented ();
   failures += test_prioceiling ();
   failures += test_thread_attributes ();
   failures += test_threads ();
