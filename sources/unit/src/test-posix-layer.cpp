@@ -32,6 +32,9 @@
 #include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
+#if defined(OS_IS_CROSS_BUILD)
+#include <mqueue.h>
+#endif
 #include <fcntl.h>
 #include <sys/mman.h>
 #include <sys/utsname.h>
@@ -1587,6 +1590,50 @@ namespace
     failures += check ("uname, machine", names.machine[0] != '\0', 1);
     failures
         += check ("uname, null", uname (nullptr) == -1 && errno == EFAULT, 1);
+
+    return failures;
+  }
+
+  int
+  test_named_objects (void)
+  {
+    int failures = 0;
+
+    errno = 0;
+    failures += check (
+        "sem_open",
+        sem_open ("/s", O_CREAT, 0600, 1) == SEM_FAILED && errno == ENOSYS, 1);
+    errno = 0;
+    failures += check ("sem_close",
+                       sem_close (nullptr) == -1 && errno == ENOSYS, 1);
+    errno = 0;
+    failures
+        += check ("sem_unlink", sem_unlink ("/s") == -1 && errno == ENOSYS, 1);
+
+    char msg[4] = {};
+    mq_attr attr{};
+    timespec abstime{};
+    sigevent none{};
+    none.sigev_notify = SIGEV_NONE;
+    const mqd_t q = static_cast<mqd_t> (-1);
+    auto stub = [&failures] (char const* name, long result)
+      {
+        failures += check (name, result == -1 && errno == ENOSYS, 1);
+        errno = 0;
+      };
+    errno = 0;
+    stub ("mq_open", static_cast<long> (mq_open ("/q", O_CREAT, 0600, &attr)));
+    stub ("mq_close", mq_close (q));
+    stub ("mq_unlink", mq_unlink ("/q"));
+    stub ("mq_getattr", mq_getattr (q, &attr));
+    stub ("mq_setattr", mq_setattr (q, &attr, nullptr));
+    stub ("mq_send", mq_send (q, msg, sizeof (msg), 0));
+    stub ("mq_receive",
+          static_cast<long> (mq_receive (q, msg, sizeof (msg), nullptr)));
+    stub ("mq_timedsend", mq_timedsend (q, msg, sizeof (msg), 0, &abstime));
+    stub ("mq_timedreceive", static_cast<long> (mq_timedreceive (
+                                 q, msg, sizeof (msg), nullptr, &abstime)));
+    stub ("mq_notify", mq_notify (q, &none));
 
     return failures;
   }
@@ -4692,6 +4739,7 @@ test_unit_posix_layer (void)
   failures += test_priority_order ();
   failures += test_fifo ();
   failures += test_system ();
+  failures += test_named_objects ();
 #if defined(OS_INCLUDE_RTOS_STATISTICS_THREAD_CPU_CYCLES)
   failures += test_cpu_time ();
 #endif
