@@ -2168,6 +2168,79 @@ namespace
     return failures;
   }
 
+  pthread_barrier_t leave_barrier;
+  volatile int barrier_left = 0;
+
+  // Tells which core thread it is, waits at the barrier, and counts.
+  void*
+  leave_waiter (void* arg)
+  {
+    *static_cast<rtos::thread**> (arg) = &rtos::this_thread::thread ();
+    pthread_barrier_wait (&leave_barrier);
+    barrier_left = barrier_left + 1;
+    return nullptr;
+  }
+
+  // Regression: a barrier destroyed by the serial thread, before the other
+  // ones left it, released the object which they were still using.
+  int
+  test_barrier_destroy (void)
+  {
+    int failures = 0;
+    int policy = 0;
+    sched_param param{};
+    pthread_getschedparam (pthread_self (), &policy, &param);
+    // The waiters are lower, so they do not run when the barrier opens.
+    param.sched_priority -= 1;
+
+    // The second time, one of the waiters is killed before it leaves.
+    for (int killed = 0; killed < 2; ++killed)
+      {
+        barrier_left = 0;
+        failures
+            += check ("barrier_init",
+                      pthread_barrier_init (&leave_barrier, nullptr, 3), 0);
+        rtos::thread* core[2] = {};
+        pthread_t th[2] = {};
+        for (int i = 0; i < 2; ++i)
+          {
+            pthread_attr_t attr;
+            pthread_attr_init (&attr);
+            pthread_attr_setinheritsched (&attr, PTHREAD_EXPLICIT_SCHED);
+            pthread_attr_setschedparam (&attr, &param);
+            pthread_attr_setstack (&attr, rw_stacks[i], rw_stack_bytes);
+            failures += check (
+                "create a waiter",
+                pthread_create (&th[i], &attr, leave_waiter, &core[i]), 0);
+            pthread_attr_destroy (&attr);
+          }
+        rtos::sysclock.sleep_for (5);
+        if (core[0] == nullptr || core[1] == nullptr)
+          {
+            return failures + check ("the waiters run", 0, 1);
+          }
+        failures += check ("destroy while they wait",
+                           pthread_barrier_destroy (&leave_barrier), EBUSY);
+
+        // Start at a tick, so that the waiters have time to finish.
+        rtos::sysclock.sleep_for (1);
+        failures
+            += check ("serial thread", pthread_barrier_wait (&leave_barrier),
+                      PTHREAD_BARRIER_SERIAL_THREAD);
+        if (killed != 0)
+          {
+            core[0]->kill ();
+          }
+        failures += check ("destroy at once",
+                           pthread_barrier_destroy (&leave_barrier), 0);
+        failures += check ("the waiters left", barrier_left, 2 - killed);
+        pthread_join (th[0], nullptr);
+        pthread_join (th[1], nullptr);
+      }
+
+    return failures;
+  }
+
   int
   test_rwlocks (void)
   {
@@ -3521,6 +3594,7 @@ test_unit_posix_layer (void)
   failures += test_barriers ();
   failures += test_rwlocks ();
   failures += test_rwlock_readers ();
+  failures += test_barrier_destroy ();
   failures += test_spinlocks ();
   failures += test_cancellation ();
   failures += test_cancellation_defects ();
