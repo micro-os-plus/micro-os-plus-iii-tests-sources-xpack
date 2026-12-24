@@ -22,6 +22,7 @@
 #include <cmsis-plus/estd/memory_resource>
 
 #include <cerrno>
+#include <climits>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -3544,6 +3545,41 @@ namespace
     return failures;
   }
 
+  // The options and the limits of the layer; on a host, the headers are
+  // those of the host.
+  int
+  test_options_and_limits (void)
+  {
+    int failures = 0;
+
+#if defined(OS_IS_CROSS_BUILD)
+#if !defined(_POSIX_THREADS) || !defined(_POSIX_SEMAPHORES) \
+    || !defined(_POSIX_TIMERS) || !defined(_POSIX_TIMEOUTS) \
+    || !defined(_POSIX_THREAD_PRIO_PROTECT) || defined(_POSIX_MEMLOCK)
+    failures += check ("options", 1, 0);
+#endif
+    failures += check ("keys max", PTHREAD_KEYS_MAX,
+                       OS_INTEGER_POSIX_LAYER_KEYS_MAX);
+    failures
+        += check ("destructor iterations", PTHREAD_DESTRUCTOR_ITERATIONS, 4);
+    failures += check ("semaphore value max", SEM_VALUE_MAX, 32767);
+    failures += check ("timer overrun max", DELAYTIMER_MAX, INT_MAX);
+
+    // A static stack of the smallest size is accepted.
+    static std::uint64_t
+        smallest[(PTHREAD_STACK_MIN + sizeof (std::uint64_t) - 1)
+                 / sizeof (std::uint64_t)];
+    pthread_attr_t attr;
+    pthread_attr_init (&attr);
+    failures += check (
+        "smallest stack",
+        pthread_attr_setstack (&attr, smallest, sizeof (smallest)), 0);
+    pthread_attr_destroy (&attr);
+#endif // defined(OS_IS_CROSS_BUILD)
+
+    return failures;
+  }
+
   int
   test_cancellation_defects (void)
   {
@@ -4337,6 +4373,7 @@ test_unit_posix_layer (void)
   failures += test_cancellation ();
   failures += test_cancellation_defects ();
   failures += test_file_cancellation ();
+  failures += test_options_and_limits ();
   failures += test_once_defects ();
   failures += test_timer_defects ();
   // Last, since it moves the system clock by months.
