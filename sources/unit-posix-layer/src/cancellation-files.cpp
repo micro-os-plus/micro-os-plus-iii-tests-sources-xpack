@@ -152,7 +152,8 @@ namespace
   {
     pthread_cancel (pthread_self ());
 
-    // Neither stdio nor the functions used by it are cancellation points.
+    // In this implementation, neither stdio nor the functions used by it are
+    // cancellation points.
     printf ("%s", "");
     fflush (stdout);
     cancel_stage = 1;

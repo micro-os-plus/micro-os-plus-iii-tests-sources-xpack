@@ -176,7 +176,7 @@ namespace
       });
 
     // A function which calls pthread_exit() must not end the notification
-    // thread for ever.
+    // thread, which also serves the following notifications.
     ts.test ("Calls pthread_exit()", [] (auto& t)
       {
         callback_count = 0;
@@ -214,8 +214,8 @@ namespace
             << "cancellation enabled again";
       });
 
-    // The combination of the two previous cases, followed by a second timer,
-    // which shows that the notification thread was replaced.
+    // The combination of two previous cases, followed by a second timer, which
+    // shows that the notifications still work.
     ts.test ("Deletes the timer and exits", [] (auto& t)
       {
         callback_count = 0;

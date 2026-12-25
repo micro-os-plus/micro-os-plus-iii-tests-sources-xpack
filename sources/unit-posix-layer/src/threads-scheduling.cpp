@@ -226,7 +226,8 @@ namespace
         t.expect (mt::eq (pthread_setschedparam (saved.me, 99, &saved.param),
                           ENOTSUP))
             << "setschedparam, bad policy";
-        // The priority 1 is reserved for the idle thread.
+        // The priority 1 is below the range of the user threads, which starts
+        // at rtos::thread::priority::lowest.
         t.expect (mt::eq (pthread_setschedprio (saved.me, 1), EINVAL))
             << "setschedprio, bad priority";
         t.expect (mt::eq (pthread_setschedprio (0, 100), ESRCH))

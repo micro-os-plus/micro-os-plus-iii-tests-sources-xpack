@@ -315,8 +315,9 @@ namespace
     bool interrupted = this_thread::thread ().interrupt (false);
     th.join ();
 
-    // Without the scheduler, the streams must not be locked. This writes an
-    // empty line in the report, which is harmless.
+    // With the scheduler locked, a thread cannot wait for a stream, but the
+    // write must still be done. This writes an empty line in the report,
+    // which is harmless.
     scheduler::state_t locked = scheduler::lock ();
     int res = fputc ('\n', stdout);
     scheduler::locked (locked);

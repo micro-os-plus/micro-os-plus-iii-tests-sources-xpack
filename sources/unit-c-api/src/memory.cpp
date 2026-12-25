@@ -87,7 +87,8 @@ namespace
         // lower.
         t.expect (mt::ge (max_allocated, allocated)) << "maximum";
 #if defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M')
-        // The host memory resource does not count the chunks and the bytes.
+        // Checked only on Cortex-M, since the host memory resource does not
+        // count the chunks and the bytes.
         t.expect (mt::ge (max_allocated, 32U)) << "maximum bytes";
         t.expect (mt::eq (chunks, 1U)) << "chunks";
 #endif

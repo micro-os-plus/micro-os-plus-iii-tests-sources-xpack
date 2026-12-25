@@ -123,9 +123,8 @@ namespace
   void
   check_sockets (mt::suite& ts)
   {
-    // Until a network stack is registered, no address family is supported, so
-    // socket() must fail with a clear error, not use a null stack. The
-    // function is called directly.
+    // socket() is not yet implemented: no address family is supported, so it
+    // must fail with a clear error.
     ts.test ("socket(), without a network stack", [] (auto& t)
       {
         errno = 0;
@@ -136,8 +135,8 @@ namespace
       });
 
 #if !defined(OS_USE_SEMIHOSTING_SYSCALLS)
-    // The C function has its own code to allocate a descriptor, which must
-    // report the same failure and allocate nothing.
+    // The C function turns the result of the C++ one into a descriptor; a
+    // failure must give -1, with the same errno.
     ts.test ("__posix_socket(), without a network stack", [] (auto& t)
       {
         errno = 0;

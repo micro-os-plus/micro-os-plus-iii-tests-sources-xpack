@@ -175,8 +175,9 @@ namespace
 
     // The lock was held for reading before the writer arrived.
     t.expect (mt::eq (res_read, 0)) << "read";
-    // POSIX requires a thread which already holds a read lock to get it again,
-    // otherwise it would deadlock with the waiting writer.
+    // POSIX allows a thread to hold several read locks of the same lock, so a
+    // further one must not wait for the waiting writer, which itself waits for
+    // this thread.
     t.expect (mt::eq (res_nested, 0)) << "nested tryrdlock";
     t.expect (mt::eq (res_nested_timed, 0)) << "nested timedrdlock";
     // A new reader must wait if a writer of a higher, or equal, priority

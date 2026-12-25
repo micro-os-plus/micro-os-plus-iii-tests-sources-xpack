@@ -171,7 +171,8 @@ namespace
         expect_errno (t, "umount()", fs.umount () == 0, EDOM);
       });
 
-    // The same rule for the allocators of the C library, which µOS++ replaces.
+    // The same rule for the allocators of the C library. µOS++ replaces them
+    // on the embedded targets; the native builds test those of the host.
     ts.test ("Successful allocations", [] (auto& t)
       {
         errno = EDOM;
@@ -265,7 +266,8 @@ namespace
       });
 #endif // !defined(OS_USE_SEMIHOSTING_SYSCALLS)
 
-    // The reentrant readdir returns the error, so errno must not change.
+    // The reentrant readdir returns the error, so errno must not change. It
+    // is not implemented, and returns ENOSYS.
     ts.test ("__posix_readdir_r()", [] (auto& t)
       {
         errno = EDOM;

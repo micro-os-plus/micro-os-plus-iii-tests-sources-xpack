@@ -135,9 +135,8 @@ namespace
   void
   check_barriers (mt::suite& ts)
   {
-    // The attribute object is the only way to request a shared barrier. Each
-    // function of the object is called with a valid value, an unsupported one,
-    // and an invalid one.
+    // The attribute object is the only way to request a shared barrier. The
+    // sharing is read, and then set to an unsupported and to an invalid value.
     ts.test ("Attributes", [] (auto& t)
       {
         pthread_barrierattr_t attr;

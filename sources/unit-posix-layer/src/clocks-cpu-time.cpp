@@ -109,8 +109,8 @@ namespace
             << "cpu time, sleeping";
       });
 
-    // The clock must report a resolution, and, being driven only by the
-    // scheduler, must not be settable.
+    // The clock must report a resolution, and, in this implementation, being
+    // driven only by the scheduler, it cannot be set.
     ts.test ("Resolution", [] (auto& t)
       {
         timespec res{};
@@ -144,8 +144,8 @@ namespace
         t.expect (mt::ge (microseconds (own), before)) << "own clock";
       });
 
-    // The invalid arguments of pthread_getcpuclockid() must be reported with
-    // the errors of POSIX.
+    // The invalid arguments of pthread_getcpuclockid() must be reported: a
+    // null pointer, and an identifier which does not designate a thread.
     ts.test ("pthread_getcpuclockid(), errors", [] (auto& t)
       {
         clockid_t own{};

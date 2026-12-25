@@ -192,8 +192,8 @@ namespace
         pthread_mutexattr_destroy (&attr);
       });
 
-    // The combination of the recursive type and of the inheritance protocol
-    // selects a different path of the initialisation.
+    // The recursive type and the inheritance protocol are set independently in
+    // the attributes; a mutex with both must still be locked and unlocked.
     ts.test ("Recursive, with priority inheritance", [] (auto& t)
       {
         pthread_mutexattr_t attr;

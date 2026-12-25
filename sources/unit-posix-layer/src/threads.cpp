@@ -192,7 +192,8 @@ namespace
       });
 
     // As above, detached at the creation. The records of the detached threads
-    // which ended are released by the next call.
+    // which ended are released by the next call of pthread_create(),
+    // pthread_join(), or pthread_detach().
     ts.test ("Detached by the attributes", [] (auto& t)
       {
         pthread_t th;

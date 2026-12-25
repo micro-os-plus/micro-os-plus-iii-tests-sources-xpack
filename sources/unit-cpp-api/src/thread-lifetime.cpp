@@ -293,7 +293,9 @@ namespace
   check_parents (mt::suite& ts)
   {
     // A thread may end before the threads that it created, which then continue
-    // without a parent (#16 of the POSIX compatibility review).
+    // without a parent (#16 of the POSIX compatibility review). A thread
+    // creates a child and returns; its object is destroyed while the child
+    // still waits, and the lists of children are inspected.
     ts.test ("The parent ends before its child", check_parent, false);
     // As above, with the parent killed.
     ts.test ("The parent is killed before its child", check_parent, true);

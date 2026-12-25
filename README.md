@@ -199,19 +199,6 @@ The following folders should be passed to the compiler during the build:
 - `sources/rtos-apis/src/main.cpp`
 - `sources/rtos-apis/src/...`
 
-#### unit
-
-##### Include folders
-
-The following folders should be passed to the compiler during the build:
-
-- `sources/unit/include`
-
-##### Source files
-
-- `sources/unit/src/main.cpp`
-- `sources/unit/src/...`
-
 #### unit-cpp-api
 
 ##### Include folders
@@ -320,7 +307,6 @@ add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/instrumentation")
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/mutex-stress")
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/rtos-apis")
-add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/unit")
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/unit-cpp-api")
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/unit-c-api")
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/unit-posix-io")
@@ -334,7 +320,7 @@ dependency with:
 ```cmake
 target_link_libraries(your-target PRIVATE
 
-  test::unit
+  test::unit-cpp-api
 )
 ```
 

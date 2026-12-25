@@ -316,7 +316,7 @@ namespace
 
     // The initial thread was not created by pthread_create(), so its support
     // for cancellation must be checked separately. It cancels itself, with the
-    // cancellation disabled. A helper of the port then discards the pending
+    // cancellation disabled. A helper of the layer then discards the pending
     // request, which would otherwise terminate the test program at a later
     // cancellation point.
     ts.test ("Main thread", [] (auto& t)
@@ -328,9 +328,9 @@ namespace
         pthread_testcancel (); // Nothing pending.
       });
 
-    // A thread created with the RTOS API has no POSIX data, so it cannot act
-    // on a request; the function must report it, not crash. The identifier is
-    // obtained by the thread itself.
+    // A thread created with the RTOS API was not started by the layer, which
+    // therefore cannot make it act on a request; the function must report it,
+    // not crash. The identifier is obtained by the thread itself.
     ts.test ("Core thread", [] (auto& t)
       {
         pthread_t core_id{};

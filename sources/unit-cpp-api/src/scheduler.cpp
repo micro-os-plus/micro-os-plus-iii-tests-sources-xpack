@@ -106,8 +106,9 @@ namespace
         t.expect (interrupted_thread != self) << "while this thread sleeps";
       });
 
-    // A higher priority thread woken while the scheduler is locked must run as
-    // soon as the scheduler is unlocked, not at the next tick.
+    // A higher priority thread woken while the scheduler is locked, as
+    // inside unlock(), must run as soon as the scheduler is unlocked, not at
+    // the next tick.
     ts.test ("Deferred switch in mutex::unlock()", [] (auto& t)
       {
         mutex::attributes mx_attr;

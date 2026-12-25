@@ -18,8 +18,6 @@
 
 #define OS_INTEGER_SYSTICK_FREQUENCY_HZ (1000)
 
-#define OS_INCLUDE_POSIX_LAYER
-
 // The longest delay, in ticks, that a thread may suffer without failing a
 // test. On a physical board the delays are short, so the value is strict;
 // on QEMU, and on a host, a tick can be delayed or can come twice in a

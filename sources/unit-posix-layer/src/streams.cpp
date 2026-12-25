@@ -102,7 +102,8 @@ namespace
 
     // The lock is recursive, so the owner can take it again.
     t.expect (mt::eq (res_owner, 0)) << "ftrylockfile, owner";
-    // After one of the two unlocks, another thread must not get it.
+    // The stream was locked three times, and unlocked only twice, so another
+    // thread must not get it.
     t.expect (mt::ne (res_locked, 0)) << "locked stream";
     // The stored values show that fflush() in the other thread waited, and
     // continued after the unlock.

@@ -82,7 +82,9 @@ namespace
   void
   check_memory (mt::suite& ts)
   {
-    // Regression (#7).
+    // Regression (#137): realloc() copied nothing when the memory resource
+    // could not tell the size of a block. The default resource used here
+    // knows it, so only the usual path is tested, not that defect.
     ts.test ("A growing realloc() preserves the contents", [] (auto& t)
       {
         constexpr std::string_view text{ "realloc() keeps the contents" };
@@ -93,7 +95,8 @@ namespace
         std::memcpy (p, text.data (), text.size ());
 
 #if defined(OS_IS_CROSS_BUILD)
-        // newlib and the host libraries report at least the requested size.
+        // The µOS++ function asks the default memory resource, which must
+        // report at least the requested size.
         t.expect (mt::ge (malloc_usable_size (p), text.size ()))
             << "malloc_usable_size()";
         t.expect (mt::eq (malloc_usable_size (nullptr), 0U))

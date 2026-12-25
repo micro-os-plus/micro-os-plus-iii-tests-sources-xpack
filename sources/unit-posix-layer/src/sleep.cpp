@@ -92,8 +92,8 @@ namespace
                     "nanosleep negative");
       });
 
-    // clock_nanosleep() is a separate implementation, with a choice of the
-    // clock, and a relative or an absolute time.
+    // clock_nanosleep() is a separate function, with a choice of the clock,
+    // and a relative or an absolute time.
     ts.test ("clock_nanosleep(), relative", [] (auto& t)
       {
         timespec start;

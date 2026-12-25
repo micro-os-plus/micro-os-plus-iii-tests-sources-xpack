@@ -88,8 +88,9 @@ namespace
 
   // --------------------------------------------------------------------------
 
-  // Regression: a mutex which is not robust was released when its owner
-  // ended, and the debug builds failed an assertion.
+  // Regression: a mutex which is not robust was unlocked when its owner was
+  // killed, or, in the release builds, ended while holding it, and the debug
+  // builds failed an assertion.
   void
   check_stalled (mt::test_case& t, int type)
   {
@@ -182,8 +183,8 @@ namespace
       });
 
     // A mutex which is not robust must remain locked when its owner ends. A
-    // thread ends while it owns the mutex, and while another one waits for it;
-    // each type has its own release code.
+    // thread ends while it owns the mutex, and while another one waits for it.
+    // The test is repeated for the three types.
     ts.test ("Stalled, normal", check_stalled, PTHREAD_MUTEX_NORMAL);
     // As above, for an error checking mutex.
     ts.test ("Stalled, error checking", check_stalled,
