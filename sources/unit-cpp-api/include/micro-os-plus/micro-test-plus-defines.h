@@ -11,26 +11,18 @@
 
 // ----------------------------------------------------------------------------
 
-#ifndef TEST_UNIT_M_H_
-#define TEST_UNIT_M_H_
+#ifndef MICRO_OS_PLUS_MICRO_TEST_PLUS_DEFINES_H_
+#define MICRO_OS_PLUS_MICRO_TEST_PLUS_DEFINES_H_
 
 // ----------------------------------------------------------------------------
 
-#include "micro-os-plus/micro-test-plus.h"
+// µTest++, a lightweight testing framework for embedded platforms.
+#if !defined(MICRO_OS_PLUS_MICRO_TEST_PLUS_ENABLED)
+#define MICRO_OS_PLUS_MICRO_TEST_PLUS_ENABLED
+#endif // !defined(MICRO_OS_PLUS_MICRO_TEST_PLUS_ENABLED)
 
 // ----------------------------------------------------------------------------
 
-/**
- * @brief The test runner.
- *
- * @details
- * It is defined in `main.cpp`; the files with test suites register them
- * with it.
- */
-extern micro_os_plus::micro_test_plus::runner tr;
-
-// ----------------------------------------------------------------------------
-
-#endif // TEST_UNIT_M_H_
+#endif // MICRO_OS_PLUS_MICRO_TEST_PLUS_DEFINES_H_
 
 // ----------------------------------------------------------------------------

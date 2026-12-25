@@ -212,6 +212,74 @@ The following folders should be passed to the compiler during the build:
 - `sources/unit/src/main.cpp`
 - `sources/unit/src/...`
 
+#### unit-cpp-api
+
+##### Include folders
+
+The following folders should be passed to the compiler during the build:
+
+- `sources/unit-cpp-api/include`
+
+##### Source files
+
+- `sources/unit-cpp-api/src/main.cpp`
+- `sources/unit-cpp-api/src/...`
+
+##### Dependencies
+
+- `@micro-os-plus/micro-test-plus`
+
+#### unit-c-api
+
+##### Include folders
+
+The following folders should be passed to the compiler during the build:
+
+- `sources/unit-c-api/include`
+
+##### Source files
+
+- `sources/unit-c-api/src/main.cpp`
+- `sources/unit-c-api/src/...`
+
+##### Dependencies
+
+- `@micro-os-plus/micro-test-plus`
+
+#### unit-posix-io
+
+##### Include folders
+
+The following folders should be passed to the compiler during the build:
+
+- `sources/unit-posix-io/include`
+
+##### Source files
+
+- `sources/unit-posix-io/src/main.cpp`
+- `sources/unit-posix-io/src/...`
+
+##### Dependencies
+
+- `@micro-os-plus/micro-test-plus`
+
+#### unit-posix-layer
+
+##### Include folders
+
+The following folders should be passed to the compiler during the build:
+
+- `sources/unit-posix-layer/include`
+
+##### Source files
+
+- `sources/unit-posix-layer/src/main.cpp`
+- `sources/unit-posix-layer/src/...`
+
+##### Dependencies
+
+- `@micro-os-plus/micro-test-plus`
+
 #### tiny-usart
 
 ##### Include folders
@@ -253,6 +321,10 @@ add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/mutex-stress")
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/rtos-apis")
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/unit")
+add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/unit-cpp-api")
+add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/unit-c-api")
+add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/unit-posix-io")
+add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/unit-posix-layer")
 add_subdirectory("xpacks/@micro-os-plus/micro-os-plus-iii-tests-sources/sources/tiny-usart")
 ```
 
@@ -273,8 +345,12 @@ test::blinky
 test::cmsis-os-validator
 test::instrumentation
 test::mutex-stress
-test::rto-apis
+test::rtos-apis
 test::tiny-usart
+test::unit-cpp-api
+test::unit-c-api
+test::unit-posix-io
+test::unit-posix-layer
 ```
 
 ### Examples

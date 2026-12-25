@@ -1,0 +1,48 @@
+{
+  "$schema": "https://xpack.github.io/xcdl/schemas/xcdl-2.0.0.json",
+  "minimumXcdlRequired": "2.0.0",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 Liviu Ionescu. All rights reserved.",
+  "cdlComponents": [
+    {
+      "id": "test.unit-cpp-api",
+      "display": "Unit Test of the C++ API",
+      "description": "The source code for the unit test of the C++ API",
+      "publicIncludeFolders": [
+        "include"
+      ],
+      "sourceFiles": [
+        "src/main.cpp",
+        "src/absolute-timeouts.cpp",
+        "src/clocks.cpp",
+        "src/condition-variables.cpp",
+        "src/context-switches.cpp",
+        "src/cortexm.cpp",
+        "src/event-flags.cpp",
+        "src/hand-off.cpp",
+        "src/interruption.cpp",
+        "src/memory-pools.cpp",
+        "src/memory.cpp",
+        "src/message-queues.cpp",
+        "src/mutex-ceilings.cpp",
+        "src/mutexes.cpp",
+        "src/priority-inheritance.cpp",
+        "src/robust-mutexes.cpp",
+        "src/runtime-library.cpp",
+        "src/scheduler.cpp",
+        "src/scheduling-order.cpp",
+        "src/support.cpp",
+        "src/thread-flags.cpp",
+        "src/thread-lifetime.cpp",
+        "src/threads.cpp",
+        "src/timed-waits.cpp",
+        "src/timers.cpp",
+        "src/waiters.cpp"
+      ],
+      "dependencies": [
+        "micro-os-plus.iii.rtos",
+        "micro-os-plus.micro-test-plus"
+      ]
+    }
+  ]
+}

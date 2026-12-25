@@ -5,15 +5,20 @@
   "copyright": "Copyright (c) 2026 Liviu Ionescu. All rights reserved.",
   "cdlComponents": [
     {
-      "id": "test.unit-m",
-      "display": "Unit Test with µTest++",
-      "description": "The source code for a unit test",
+      "id": "test.unit-c-api",
+      "display": "Unit Test of the C API",
+      "description": "The source code for the unit test of the C API",
       "publicIncludeFolders": [
         "include"
       ],
       "sourceFiles": [
         "src/main.cpp",
-        "src/suite.cpp"
+        "src/clocks.cpp",
+        "src/memory.cpp",
+        "src/message-queues.cpp",
+        "src/structures.cpp",
+        "src/threads.cpp",
+        "src/timers.cpp"
       ],
       "dependencies": [
         "micro-os-plus.iii.rtos",

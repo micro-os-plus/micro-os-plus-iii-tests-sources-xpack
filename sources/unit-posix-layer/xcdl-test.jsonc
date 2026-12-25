@@ -1,0 +1,62 @@
+{
+  "$schema": "https://xpack.github.io/xcdl/schemas/xcdl-2.0.0.json",
+  "minimumXcdlRequired": "2.0.0",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 Liviu Ionescu. All rights reserved.",
+  "cdlComponents": [
+    {
+      "id": "test.unit-posix-layer",
+      "display": "Unit Test of the µOS++ POSIX layer",
+      "description": "The source code for the unit test of the µOS++ POSIX layer",
+      "publicIncludeFolders": [
+        "include"
+      ],
+      "sourceFiles": [
+        "src/main.cpp",
+        "src/barriers.cpp",
+        "src/cancellation-files.cpp",
+        "src/cancellation-races.cpp",
+        "src/cancellation.cpp",
+        "src/clocks-cpu-time.cpp",
+        "src/clocks-set.cpp",
+        "src/clocks.cpp",
+        "src/condition-variables.cpp",
+        "src/keys.cpp",
+        "src/limits.cpp",
+        "src/mutex-attributes.cpp",
+        "src/mutexes-blocking.cpp",
+        "src/mutexes-ceiling.cpp",
+        "src/mutexes-owner-ended.cpp",
+        "src/mutexes-timed.cpp",
+        "src/mutexes.cpp",
+        "src/no-memory.cpp",
+        "src/not-implemented.cpp",
+        "src/once-nested.cpp",
+        "src/once.cpp",
+        "src/read-write-locks-priorities.cpp",
+        "src/read-write-locks.cpp",
+        "src/scheduling-order.cpp",
+        "src/scheduling.cpp",
+        "src/semaphores.cpp",
+        "src/sleep.cpp",
+        "src/spin-locks.cpp",
+        "src/streams.cpp",
+        "src/support.cpp",
+        "src/system.cpp",
+        "src/thread-attributes.cpp",
+        "src/threads-lifetime.cpp",
+        "src/threads-scheduling.cpp",
+        "src/threads-stacks.cpp",
+        "src/threads.cpp",
+        "src/timers-callbacks.cpp",
+        "src/timers-long-durations.cpp",
+        "src/timers.cpp"
+      ],
+      "dependencies": [
+        "micro-os-plus.iii.rtos",
+        "micro-os-plus.iii.rtos.posix-layer-standard",
+        "micro-os-plus.micro-test-plus"
+      ]
+    }
+  ]
+}

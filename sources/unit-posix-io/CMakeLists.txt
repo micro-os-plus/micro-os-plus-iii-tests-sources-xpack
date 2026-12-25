@@ -1,6 +1,6 @@
 # -----------------------------------------------------------------------------
 # DO NOT EDIT! Automatically generated from template file:
-# sources/unit-m/xcdl-test.jsonc
+# sources/unit-posix-io/xcdl-test.jsonc
 #
 # This file is part of the µOS++ project (https://micro-os-plus.github.io/).
 # Copyright (c) 2021-2026 Liviu Ionescu. All rights reserved.
@@ -15,17 +15,17 @@
 
 # This file is intended to be used by applications via:
 #
-# `add_subdirectory("sources/unit-m")`
+# `add_subdirectory("sources/unit-posix-io")`
 #
 # This creates libraries that can be linked to a target with:
 #
 # ~~~
-# target_link_libraries(your-target PUBLIC test::unit-m)
+# target_link_libraries(your-target PUBLIC test::unit-posix-io)
 # ~~~
 
 # -----------------------------------------------------------------------------
 
-message (VERBOSE "Processing 'sources/unit-m/'...")
+message (VERBOSE "Processing 'sources/unit-posix-io/'...")
 
 # -----------------------------------------------------------------------------
 
@@ -59,49 +59,58 @@ endif ()
 
 # -----------------------------------------------------------------------------
 
-# The source code for a unit test.
+# The source code for the unit test of the µOS++ POSIX I/O.
 
 # The XCDL definitions are split into two libraries, one public and one private.
 
 # The public part: the definitions also needed by the consumers, and the
 # public parts of the dependencies.
-add_library (test-unit-m-public-interface INTERFACE EXCLUDE_FROM_ALL)
+add_library (test-unit-posix-io-public-interface INTERFACE EXCLUDE_FROM_ALL)
 
-target_include_directories (test-unit-m-public-interface INTERFACE "include")
+target_include_directories (
+  test-unit-posix-io-public-interface INTERFACE "include"
+)
 
 target_link_libraries (
-  test-unit-m-public-interface
+  test-unit-posix-io-public-interface
   INTERFACE "micro-os-plus-iii-rtos-public-interface"
             "micro-os-plus-micro-test-plus-public-interface"
 )
 
 # The private part: the sources, and the definitions used only to compile
 # them.
-add_library (test-unit-m-private-interface INTERFACE EXCLUDE_FROM_ALL)
+add_library (test-unit-posix-io-private-interface INTERFACE EXCLUDE_FROM_ALL)
 
 target_sources (
-  test-unit-m-private-interface INTERFACE "src/main.cpp" "src/suite.cpp"
+  test-unit-posix-io-private-interface
+  INTERFACE "src/main.cpp"
+            "src/block-devices.cpp"
+            "src/errno.cpp"
+            "src/file-systems.cpp"
+            "src/simulated-devices.cpp"
+            "src/sockets.cpp"
+            "src/writev.cpp"
 )
 
 # The full interface library: the public and the private parts, and the full
 # interface libraries of the dependencies; the sources are compiled by each
 # consumer.
-add_library (test-unit-m-interface INTERFACE EXCLUDE_FROM_ALL)
+add_library (test-unit-posix-io-interface INTERFACE EXCLUDE_FROM_ALL)
 
 target_link_libraries (
-  test-unit-m-interface INTERFACE test-unit-m-public-interface
-                                  test-unit-m-private-interface
+  test-unit-posix-io-interface INTERFACE test-unit-posix-io-public-interface
+                                         test-unit-posix-io-private-interface
 )
 
 target_link_libraries (
-  test-unit-m-interface INTERFACE "micro-os-plus::iii-rtos"
-                                  "micro-os-plus::micro-test-plus"
+  test-unit-posix-io-interface INTERFACE "micro-os-plus::iii-rtos"
+                                         "micro-os-plus::micro-test-plus"
 )
 
 if (COMMAND xpack_display_target_lists)
-  xpack_display_target_lists (test-unit-m-public-interface)
-  xpack_display_target_lists (test-unit-m-private-interface)
-  xpack_display_target_lists (test-unit-m-interface)
+  xpack_display_target_lists (test-unit-posix-io-public-interface)
+  xpack_display_target_lists (test-unit-posix-io-private-interface)
+  xpack_display_target_lists (test-unit-posix-io-interface)
 endif ()
 
 # -----------------------------------------------------------------------------
@@ -116,7 +125,7 @@ endif ()
 # read-only; properties must be set on the underlying target, not on the alias
 # itself.
 # https://cmake.org/cmake/help/v3.20/command/add_library.html#alias-libraries
-add_library (test::unit-m ALIAS test-unit-m-interface)
-message (VERBOSE "> test::unit-m -> test-unit-m-interface")
+add_library (test::unit-posix-io ALIAS test-unit-posix-io-interface)
+message (VERBOSE "> test::unit-posix-io -> test-unit-posix-io-interface")
 
 # -----------------------------------------------------------------------------

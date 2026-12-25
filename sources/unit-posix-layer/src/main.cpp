@@ -9,31 +9,33 @@
  * obtained from https://opensource.org/licenses/mit.
  */
 
+/*
+ * Unit tests of the µOS++ POSIX layer, written with µTest++.
+ *
+ * There is no top suite: each of the other source files defines a static
+ * suite, which registers itself with the runner below.
+ */
+
 // ----------------------------------------------------------------------------
 
-// The unit tests of the exceptions support: the `throws()` and `nothrow()`
-// comparators, the unexpected exceptions, and the failed `require()`.
-// The suites are in `exceptions.cpp`; without exceptions, there are none.
+#include "test-unit-posix-layer.h"
 
-#include "test-unit-m.h"
-
-#include "micro-os-plus/micro-test-plus.h"
 #include <cmsis-plus/rtos/os.h>
-
-#include <stdio.h>
 
 namespace mt = micro_os_plus::micro_test_plus;
 
 // ----------------------------------------------------------------------------
 
-#if defined(__GNUC__)
+#if defined(__GNUC__) // Both GCC and Clang, since Clang defines it too.
 #pragma GCC diagnostic ignored "-Waggregate-return"
-#if defined(__clang__)
+#endif // defined(__GNUC__)
+
+#if defined(__clang__) // Clang only.
 #pragma clang diagnostic ignored "-Wc++98-compat"
+#pragma clang diagnostic ignored "-Wc++98-compat-bind-to-temporary-copy"
 #pragma clang diagnostic ignored "-Wexit-time-destructors"
 #pragma clang diagnostic ignored "-Wglobal-constructors"
 #endif // defined(__clang__)
-#endif // defined(__GNUC__)
 
 // ----------------------------------------------------------------------------
 
@@ -43,15 +45,8 @@ int
 os_main (int argc, char* argv[])
 {
   tr.initialise (argc, argv);
-  [[maybe_unused]] auto& ts = tr.add_top_suite ("Top suite");
 
-  // --------------------------------------------------------------------------
-
-  // run_suites() must be always called, otherwise the test suites
-  // are not executed.
-  int code = tr.run_suites ();
-
-  return code;
+  return tr.run_suites ();
 }
 
 // ----------------------------------------------------------------------------

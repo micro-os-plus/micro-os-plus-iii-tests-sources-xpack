@@ -1,0 +1,29 @@
+{
+  "$schema": "https://xpack.github.io/xcdl/schemas/xcdl-2.0.0.json",
+  "minimumXcdlRequired": "2.0.0",
+  "license": "MIT",
+  "copyright": "Copyright (c) 2026 Liviu Ionescu. All rights reserved.",
+  "cdlComponents": [
+    {
+      "id": "test.unit-posix-io",
+      "display": "Unit Test of the µOS++ POSIX I/O",
+      "description": "The source code for the unit test of the µOS++ POSIX I/O",
+      "publicIncludeFolders": [
+        "include"
+      ],
+      "sourceFiles": [
+        "src/main.cpp",
+        "src/block-devices.cpp",
+        "src/errno.cpp",
+        "src/file-systems.cpp",
+        "src/simulated-devices.cpp",
+        "src/sockets.cpp",
+        "src/writev.cpp"
+      ],
+      "dependencies": [
+        "micro-os-plus.iii.rtos",
+        "micro-os-plus.micro-test-plus"
+      ]
+    }
+  ]
+}
