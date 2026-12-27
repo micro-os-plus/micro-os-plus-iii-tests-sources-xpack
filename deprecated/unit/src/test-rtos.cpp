@@ -2170,7 +2170,7 @@ namespace
 
 // ----------------------------------------------------------------------------
 
-// Cortex-M with the FPU registers (M4F, M7F, M33F, M55, ...), used also by
+// Cortex-M with the FPU registers (M4, M7, M33F, M55, ...), used also by
 // the vector extension (MVE).
 #if defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M') \
     && (defined(__ARM_FP) || defined(__ARM_FEATURE_MVE))

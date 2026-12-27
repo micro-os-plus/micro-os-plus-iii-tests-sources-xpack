@@ -199,7 +199,7 @@ static mt::static_suite ts_stacks{ "Cortex-M - stacks and priorities", tr,
 
 // ----------------------------------------------------------------------------
 
-// With the FPU registers (M4F, M7F, M33F, M55, ...), used also by the vector
+// With the FPU registers (M4, M7, M33F, M55, ...), used also by the vector
 // extension (MVE).
 #if defined(__ARM_FP) || defined(__ARM_FEATURE_MVE)
 
