@@ -375,6 +375,29 @@ namespace
     ts.test ("Abandoned by wait_until()", check_abandoned_by_wait,
              wait_call::wait_until);
 
+    // consistent() is valid only after EOWNERDEAD. POSIX requires EINVAL for
+    // the other cases, which must not trigger an assertion in the debug
+    // builds.
+    ts.test ("consistent(), not applicable", [] (auto& t)
+      {
+        mutex stalled{ "rb-mx-n" };
+        mutex::attributes attr;
+        attr.mx_robustness = mutex::robustness::robust;
+        mutex robust{ "rb-mx-r", attr };
+
+        result_t res_stalled = stalled.consistent ();
+        result_t res_free = robust.consistent ();
+        result_t res_lock = robust.lock ();
+        result_t res_owned = robust.consistent ();
+        result_t res_unlock = robust.unlock ();
+
+        t.expect (mt::eq (res_stalled, EINVAL)) << "a stalled mutex";
+        t.expect (mt::eq (res_free, EINVAL)) << "a consistent mutex, free";
+        t.expect (mt::eq (res_lock, result::ok)) << "lock()";
+        t.expect (mt::eq (res_owned, EINVAL)) << "a consistent mutex, owned";
+        t.expect (mt::eq (res_unlock, result::ok)) << "unlock()";
+      });
+
     // The mutex of a killed thread remains locked, without an owner.
     ts.test ("Stalled recursive mutex", [] (auto& t)
       {
