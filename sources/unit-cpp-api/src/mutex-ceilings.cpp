@@ -207,6 +207,55 @@ namespace
         t.expect (is_interrupted) << "the interrupt flag is still set";
       });
 
+    // POSIX requires EINVAL for a ceiling out of range; the mutex must not
+    // change. The two limits are accepted.
+    ts.test ("prio_ceiling(), out of range", [] (auto& t)
+      {
+        mutex mx{ "cl-mx", ceiling_attributes (thread::priority::high) };
+        thread::priority_t old_ceiling = thread::priority::none;
+
+        result_t res_below = mx.prio_ceiling (
+            static_cast<thread::priority_t> (thread::priority::lowest - 1),
+            &old_ceiling);
+        result_t res_above = mx.prio_ceiling (
+            static_cast<thread::priority_t> (thread::priority::highest + 1),
+            &old_ceiling);
+        thread::priority_t ceiling = mx.prio_ceiling ();
+        thread* owner = mx.owner ();
+        // The limits are valid.
+        result_t res_lowest = mx.prio_ceiling (thread::priority::lowest);
+        result_t res_highest = mx.prio_ceiling (thread::priority::highest);
+
+        t.expect (mt::eq (res_below, EINVAL)) << "below the lowest";
+        t.expect (mt::eq (res_above, EINVAL)) << "above the highest";
+        t.expect (mt::eq (old_ceiling, thread::priority::none))
+            << "the old value is not stored";
+        t.expect (mt::eq (ceiling, thread::priority::high))
+            << "the ceiling is not changed";
+        t.expect (owner == nullptr) << "the mutex is free";
+        t.expect (mt::eq (res_lowest, result::ok)) << "the lowest";
+        t.expect (mt::eq (res_highest, result::ok)) << "the highest";
+      });
+
+    // Without the priority protect protocol the ceiling has no meaning; POSIX
+    // requires EINVAL.
+    ts.test_each ("prio_ceiling(), not protect, protocol",
+                  { mutex::protocol_t{ mutex::protocol::none },
+                    mutex::protocol_t{ mutex::protocol::inherit } },
+                  [] (auto& t, mutex::protocol_t protocol)
+      {
+        mutex::attributes attr;
+        attr.mx_protocol = protocol;
+        mutex mx{ "cl-mx", attr };
+        thread::priority_t ceiling = mx.prio_ceiling ();
+
+        result_t res = mx.prio_ceiling (thread::priority::high);
+        thread::priority_t new_ceiling = mx.prio_ceiling ();
+
+        t.expect (mt::eq (res, EINVAL)) << "the result";
+        t.expect (mt::eq (new_ceiling, ceiling)) << "the ceiling";
+      });
+
     // POSIX checks the ceiling when the lock function is called, so a thread
     // whose priority is raised while it waits still gets the mutex, and the
     // other waiters after it.
