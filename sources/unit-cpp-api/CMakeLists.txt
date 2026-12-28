@@ -103,6 +103,7 @@ target_sources (
             "src/runtime-library.cpp"
             "src/scheduler.cpp"
             "src/scheduling-order.cpp"
+            "src/semaphores.cpp"
             "src/support.cpp"
             "src/thread-flags.cpp"
             "src/thread-lifetime.cpp"

@@ -22,6 +22,7 @@
 #include <cmsis-plus/rtos/os-c-api.h>
 
 #include <cerrno>
+#include <cstdint>
 
 namespace mt = micro_os_plus::micro_test_plus;
 
@@ -63,6 +64,8 @@ namespace
 
   osThreadDef (wait_func, osPriorityAboveNormal, 1, 0);
 
+  osSemaphoreDef (cmsis_semaphore);
+
   // --------------------------------------------------------------------------
 
   void
@@ -99,6 +102,29 @@ namespace
             << "with a timeout";
         t.expect (mt::eq (static_cast<int> (status_release), osOK))
             << "osMutexRelease()";
+      });
+
+    // CMSIS defines `osErrorResource` for a semaphore which has all its
+    // tokens. The semaphore is created full; one token is taken, and two are
+    // released.
+    ts.test ("osSemaphoreRelease(), full", [] (auto& t)
+      {
+        osSemaphoreId id
+            = osSemaphoreCreate (osSemaphore (cmsis_semaphore), 2);
+
+        osStatus status_full = osSemaphoreRelease (id);
+        int32_t tokens = osSemaphoreWait (id, 0);
+        osStatus status_taken = osSemaphoreRelease (id);
+        osStatus status_again = osSemaphoreRelease (id);
+        osSemaphoreDelete (id);
+
+        t.expect (mt::eq (static_cast<int> (status_full), osErrorResource))
+            << "created full";
+        t.expect (mt::eq (tokens, 2)) << "osSemaphoreWait()";
+        t.expect (mt::eq (static_cast<int> (status_taken), osOK))
+            << "one token was taken";
+        t.expect (mt::eq (static_cast<int> (status_again), osErrorResource))
+            << "full again";
       });
   }
 } // namespace
