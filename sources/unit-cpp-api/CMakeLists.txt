@@ -110,6 +110,7 @@ target_sources (
             "src/threads.cpp"
             "src/timed-waits.cpp"
             "src/timers.cpp"
+            "src/trace.cpp"
             "src/waiters.cpp"
 )
 
