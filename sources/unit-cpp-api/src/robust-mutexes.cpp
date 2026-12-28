@@ -22,6 +22,7 @@
 
 #include <cerrno>
 #include <cstdint>
+#include <cstdint>
 
 namespace mt = micro_os_plus::micro_test_plus;
 
@@ -242,13 +243,99 @@ namespace
     // becomes unusable for all the others.
     t.expect (mt::eq (a1.lock_res, EOWNERDEAD))
         << "timed_lock() of the first waiter";
-    t.expect (mt::eq (a1.unlock_res, ENOTRECOVERABLE))
+    // POSIX: unlock() succeeds; only the next owners are told.
+    t.expect (mt::eq (a1.unlock_res, result::ok))
         << "unlock() of the first waiter";
     t.expect (mt::eq (a2.lock_res, ENOTRECOVERABLE))
         << "timed_lock() of the second waiter";
     t.expect (mt::eq (res_lock, ENOTRECOVERABLE)) << "lock() when unusable";
     t.expect (mt::eq (res_try_lock, ENOTRECOVERABLE))
         << "try_lock() when unusable";
+    check_reset (t, mx);
+  }
+
+  // --------------------------------------------------------------------------
+
+  // The functions which wait on a condition variable.
+  enum class wait_call : uint8_t
+  {
+    wait,
+    timed_wait,
+    wait_until
+  };
+
+#pragma GCC diagnostic push
+#if defined(__clang__) // Clang only.
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__) // GCC only, since Clang is handled above.
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif // defined(__clang__)
+
+  struct abandon_args
+  {
+    mutex* mx;
+    condition_variable* cv;
+    wait_call call;
+    result_t lock_res;
+    result_t wait_res;
+    bool volatile done;
+  };
+
+#pragma GCC diagnostic pop
+
+  // Lock the mutex whose owner died, and wait without making it consistent.
+  void*
+  abandon_func (void* args)
+  {
+    abandon_args& a = *static_cast<abandon_args*> (args);
+    a.lock_res = a.mx->lock ();
+    if (a.call == wait_call::wait)
+      {
+        a.wait_res = a.cv->wait (*a.mx);
+      }
+    else if (a.call == wait_call::timed_wait)
+      {
+        a.wait_res = a.cv->timed_wait (*a.mx, 10 * rescue_ticks);
+      }
+    else
+      {
+        // The deadline already passed.
+        a.wait_res = a.cv->wait_until (*a.mx, sysclock.now ());
+      }
+    a.done = true;
+    return nullptr;
+  }
+
+  void
+  check_abandoned_by_wait (mt::test_case& t, wait_call call)
+  {
+    mutex::attributes mx_attr;
+    mx_attr.mx_robustness = mutex::robustness::robust;
+    mutex mx{ "rb-mx-cv", mx_attr };
+    condition_variable cv{ "rb-cv" };
+    owner_args owner{ &mx, 1, false, result::ok, result::ok };
+    abandon_args a{ &mx, &cv, call, result::ok, result::ok, false };
+
+    thread::attributes attr;
+    attr.th_priority = thread::priority::above_normal;
+    {
+      thread th{ "th-rb-7", owner_func, &owner, attr };
+      th.kill ();
+    }
+    thread th{ "th-rb-8", abandon_func, &a, attr };
+    // Nobody signals the condition; give it time to return.
+    for (clock::duration_t i = 0; i < rescue_ticks && !a.done; ++i)
+      {
+        sysclock.sleep_for (1);
+      }
+    bool done = a.done;
+    // Release it, if it waits.
+    cv.signal ();
+    th.join ();
+
+    t.expect (mt::eq (a.lock_res, EOWNERDEAD)) << "lock()";
+    t.expect (done) << "returned without a signal";
+    t.expect (mt::eq (a.wait_res, ENOTRECOVERABLE)) << "the wait";
     check_reset (t, mx);
   }
 
@@ -275,6 +362,18 @@ namespace
     // As above, with two threads already waiting when the owner is killed.
     ts.test_each ("The owner is killed, two waiters, protocol", protocols,
                   check_two_waiters);
+
+    // A wait on a condition variable unlocks the mutex. If its state was not
+    // made consistent, the mutex can never be locked again, so nobody could
+    // signal the condition; the wait must return at once, although the unlock
+    // itself is successful.
+    ts.test ("Abandoned by wait()", check_abandoned_by_wait, wait_call::wait);
+    // As above, for timed_wait(), which must not last until its deadline.
+    ts.test ("Abandoned by timed_wait()", check_abandoned_by_wait,
+             wait_call::timed_wait);
+    // As above, for wait_until() with a deadline which already passed.
+    ts.test ("Abandoned by wait_until()", check_abandoned_by_wait,
+             wait_call::wait_until);
 
     // The mutex of a killed thread remains locked, without an owner.
     ts.test ("Stalled recursive mutex", [] (auto& t)
