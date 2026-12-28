@@ -115,10 +115,12 @@ namespace
       });
 
     // As the first case, with the waiter interrupted instead of timed out; the
-    // mutex has the default protocol.
+    // mutex has the default protocol, and its waits can be interrupted.
     ts.test ("The waiter is interrupted", [] (auto& t)
       {
-        mutex mx{ "mx-intr" };
+        mutex::attributes mx_attr;
+        mx_attr.mx_interruptible = true;
+        mutex mx{ "mx-intr", mx_attr };
         thread& crt = this_thread::thread ();
         thread::priority_t prio = crt.priority ();
 
@@ -159,7 +161,9 @@ namespace
   void
   check_single_wake_up (mt::test_case& t, bool is_interrupted)
   {
-    mutex mx{ "mx-lw" };
+    mutex::attributes mx_attr;
+    mx_attr.mx_interruptible = is_interrupted;
+    mutex mx{ "mx-lw", mx_attr };
     const clock::duration_t timeout = is_interrupted ? 0 : 5;
 
     mx.lock ();

@@ -124,7 +124,9 @@ namespace
 
     thread& crt = this_thread::thread ();
     thread::priority_t prio = crt.priority ();
-    mutex m1{ "pi-m1" };
+    mutex::attributes mx_attr;
+    mx_attr.mx_interruptible = (event == chain_event::interrupt);
+    mutex m1{ "pi-m1", mx_attr };
     mutex m2{ "pi-m2" };
     link_args a1{ &m2, &m1, 0,
                   (event == chain_event::timeout) ? short_ticks : rescue_ticks,

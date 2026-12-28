@@ -162,10 +162,12 @@ namespace
             << "wait() after interrupt(false)";
       });
 
-    // As above, for a mutex owned by another thread.
+    // As above, for an interruptible mutex owned by another thread.
     ts.test ("Mutex owned by another thread", [] (auto& t)
       {
-        mutex mx{ "mx-pi" };
+        mutex::attributes attr;
+        attr.mx_interruptible = true;
+        mutex mx{ "mx-pi", attr };
         thread th{ "th-pi-mx", mutex_owner_func, &mx };
         wait_until_owned (mx);
 
@@ -361,15 +363,36 @@ namespace
         expect_lock (t, lock, result::ok, timeout, "lock()");
       });
 
-    // The control case: without the attribute, the same wait is interrupted.
-    ts.test ("The default mutex still returns EINTR", [] (auto& t)
+    // As above, for a mutex created without attributes, which must be
+    // uninterruptible too.
+    ts.test ("The default mutex, interrupted while waiting", [] (auto& t)
       {
         mutex mx{ "mx-um-default" };
         thread th{ "th-um-owner", mutex_owner_func, &mx };
         wait_until_owned (mx);
+        thread ti{ "th-um-interrupt", interrupt_func,
+                   &this_thread::thread () };
 
-        this_thread::thread ().interrupt ();
         lock_result lock = call_lock (mx, [&mx] { return mx.lock (); });
+        ti.join ();
+        th.join ();
+
+        expect_lock (t, lock, result::ok, timeout, "lock()");
+      });
+
+    // The control case: with the attribute set, the same wait is interrupted.
+    ts.test ("An interruptible mutex returns EINTR", [] (auto& t)
+      {
+        mutex::attributes attr;
+        attr.mx_interruptible = true;
+        mutex mx{ "mx-um-intr", attr };
+        thread th{ "th-um-owner", mutex_owner_func, &mx };
+        wait_until_owned (mx);
+        thread ti{ "th-um-interrupt", interrupt_func,
+                   &this_thread::thread () };
+
+        lock_result lock = call_lock (mx, [&mx] { return mx.lock (); });
+        ti.join ();
         th.join ();
 
         t.expect (mt::eq (lock.res, EINTR)) << "lock()";

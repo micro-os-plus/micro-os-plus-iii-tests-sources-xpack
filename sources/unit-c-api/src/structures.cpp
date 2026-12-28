@@ -95,6 +95,7 @@ namespace
         os_mutex_attr_init (&attr);
         t.expect (mt::eq (attr.mx_max_count, os_mutex_max_count))
             << "mx_max_count";
+        t.expect (!attr.mx_interruptible) << "mx_interruptible";
       });
 
 #if !defined(OS_USE_RTOS_PORT_TIMER)
