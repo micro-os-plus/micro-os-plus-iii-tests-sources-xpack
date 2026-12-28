@@ -123,6 +123,30 @@ namespace
         t.expect (mt::lt (d, 200)) << "absolute duration";
       });
 
+    // POSIX: if the absolute time already passed, clock_nanosleep() returns
+    // immediately. If each call lasted until the next tick (1 ms), the 100
+    // calls would last at least 99 ms.
+    ts.test_each ("clock_nanosleep(), passed time, clock",
+                  { __posix_to_clockid (CLOCK_MONOTONIC),
+                    __posix_to_clockid (CLOCK_REALTIME) },
+                  [] (auto& t, clockid_t clock_id)
+      {
+        timespec abstime;
+        clock_gettime (clock_id, &abstime);
+        timespec start;
+        clock_gettime (CLOCK_MONOTONIC, &start);
+        int completed = 0;
+        for (int i = 0; i < 100; ++i)
+          {
+            completed += (clock_nanosleep (clock_id, TIMER_ABSTIME, &abstime,
+                                           nullptr)
+                          == 0);
+          }
+        long d = elapsed_ms (start);
+        t.expect (mt::eq (completed, 100)) << "the results";
+        t.expect (mt::lt (d, 50)) << "the duration";
+      });
+
     // clock_nanosleep() returns the error instead of setting errno; an unknown
     // clock and unknown flags are checked.
     ts.test ("clock_nanosleep(), errors", [] (auto& t)

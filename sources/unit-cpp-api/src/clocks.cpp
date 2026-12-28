@@ -212,6 +212,40 @@ namespace
             << "sleep_until(), adjustable clock";
         t.expect (mt::eq (res_wait, ETIMEDOUT)) << "wait_for()";
       });
+
+    // As for POSIX clock_nanosleep(), a sleep whose deadline already passed
+    // must return at once. If each call suspended the thread until the next
+    // tick, the 50 calls would last at least 49 ticks.
+    ts.test ("sleep_until(), passed deadline", [] (auto& t)
+      {
+        clock::timestamp_t deadline = sysclock.now ();
+        clock::timestamp_t begin = deadline;
+        int completed = 0;
+        for (int i = 0; i < 50; ++i)
+          {
+            completed += (sysclock.sleep_until (deadline) == result::ok);
+          }
+        clock::timestamp_t elapsed = sysclock.now () - begin;
+
+        t.expect (mt::eq (completed, 50)) << "the results";
+        t.expect (mt::lt (elapsed, 25U)) << "the ticks";
+      });
+
+    // As above, for the clock with an offset, which counts seconds. The second
+    // of two calls which wait would last an entire second.
+    ts.test ("sleep_until(), passed deadline, adjustable", [] (auto& t)
+      {
+        clock::timestamp_t deadline = rtclock.now ();
+        clock::timestamp_t begin = sysclock.now ();
+        result_t res_first = rtclock.sleep_until (deadline);
+        result_t res_second = rtclock.sleep_until (deadline);
+        clock::timestamp_t elapsed = sysclock.now () - begin;
+
+        t.expect (mt::eq (res_first, result::ok)) << "the first call";
+        t.expect (mt::eq (res_second, result::ok)) << "the second call";
+        t.expect (mt::lt (elapsed, clock_systick::frequency_hz / 2))
+            << "the ticks";
+      });
   }
 } // namespace
 
