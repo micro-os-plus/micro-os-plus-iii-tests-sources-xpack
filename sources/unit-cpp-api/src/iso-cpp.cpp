@@ -19,9 +19,12 @@
 #include "test-unit-cpp-api.h"
 
 #include <cmsis-plus/estd/mutex>
+#include <cmsis-plus/estd/thread>
 #include <cmsis-plus/rtos/os.h>
 
 #include <cerrno>
+#include <cstddef>
+#include <system_error>
 
 namespace mt = micro_os_plus::micro_test_plus;
 
@@ -42,6 +45,15 @@ namespace mt = micro_os_plus::micro_test_plus;
 
 using namespace os;
 using namespace os::rtos;
+
+// ----------------------------------------------------------------------------
+
+// The exceptions need the state of each thread; the POSIX port variant which
+// runs all the threads on a single host thread cannot separate them.
+#if defined(__cpp_exceptions) \
+    && (defined(OS_IS_CROSS_BUILD) || defined(OS_HAS_PORT_CONTEXT_DESTROY))
+#define TEST_HAS_THREAD_EXCEPTIONS
+#endif
 
 // ----------------------------------------------------------------------------
 
@@ -150,9 +162,78 @@ namespace
         t.expect (a.locked) << "locked after unlock()";
       });
   }
+
+  // --------------------------------------------------------------------------
+
+#if defined(TEST_HAS_THREAD_EXCEPTIONS)
+
+#pragma GCC diagnostic push
+#if defined(__clang__) // Clang only.
+#pragma clang diagnostic ignored "-Wpadded"
+#elif defined(__GNUC__) // GCC only, since Clang is handled above.
+#pragma GCC diagnostic ignored "-Wpadded"
+#endif // defined(__clang__)
+
+  struct self_join_args
+  {
+    os::estd::thread th;
+    semaphore_binary assigned{ "iso-join", 0 };
+    int error = 0;
+    bool is_joinable = false;
+  };
+
+#pragma GCC diagnostic pop
+
+  void
+  self_join_func (self_join_args* a)
+  {
+    // Until the thread object is assigned.
+    a->assigned.wait ();
+    try
+      {
+        a->th.join ();
+      }
+    catch (const std::system_error& e)
+      {
+        a->error = e.code ().value ();
+      }
+    a->is_joinable = a->th.joinable ();
+  }
+
+  void
+  check_threads (mt::suite& ts)
+  {
+    // ISO C++ requires `resource_deadlock_would_occur` from join() when a
+    // thread joins itself. The thread must remain joinable, and must not be
+    // freed while it runs, so it is joined again by the current thread.
+    ts.test ("join() of the current thread", [] (auto& t)
+      {
+        // The unwinder needs a larger stack.
+        std::size_t stack_size = thread::stack::default_size ();
+        thread::stack::default_size (2 * stack_size);
+
+        self_join_args a;
+        a.th = os::estd::thread{ self_join_func, &a };
+        thread::stack::default_size (stack_size);
+
+        a.assigned.post ();
+        a.th.join ();
+
+        t.expect (mt::eq (a.error, EDEADLK)) << "the exception";
+        t.expect (a.is_joinable) << "still joinable";
+        t.expect (!a.th.joinable ()) << "joined by the other thread";
+      });
+  }
+
+#endif // defined(TEST_HAS_THREAD_EXCEPTIONS)
 } // namespace
 
 static mt::static_suite ts_iso_cpp_mutexes{ "ISO C++ - mutexes", tr,
                                             check_mutexes };
+
+#if defined(TEST_HAS_THREAD_EXCEPTIONS)
+static mt::static_suite ts_iso_cpp_threads{ "ISO C++ - threads", tr,
+                                            check_threads };
+#endif // defined(TEST_HAS_THREAD_EXCEPTIONS)
 
 // ----------------------------------------------------------------------------

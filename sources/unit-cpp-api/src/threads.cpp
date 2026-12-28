@@ -204,6 +204,22 @@ namespace
         t.expect (mt::eq (res_second, result::ok))
             << "kill() of a destroyed thread";
       });
+
+    // A thread which joins itself would wait for ever; as for POSIX
+    // pthread_join(), it must receive EDEADLK, in all the builds.
+    ts.test ("join() of the current thread", [] (auto& t)
+      {
+        thread& crt = this_thread::thread ();
+
+        result_t res_join = crt.join ();
+        result_t res_interruptible = crt.join_interruptible ();
+
+        t.expect (mt::eq (res_join, EDEADLK)) << "join()";
+        t.expect (mt::eq (res_interruptible, EDEADLK))
+            << "join_interruptible()";
+        t.expect (mt::eq (crt.state (), thread::state::running))
+            << "still running";
+      });
   }
 } // namespace
 
