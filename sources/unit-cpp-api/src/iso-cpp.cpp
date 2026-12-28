@@ -18,12 +18,17 @@
 
 #include "test-unit-cpp-api.h"
 
+#include <cmsis-plus/estd/chrono>
+#include <cmsis-plus/estd/condition_variable>
 #include <cmsis-plus/estd/mutex>
 #include <cmsis-plus/estd/thread>
 #include <cmsis-plus/rtos/os.h>
 
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
+#include <mutex>
 #include <system_error>
 
 namespace mt = micro_os_plus::micro_test_plus;
@@ -165,6 +170,189 @@ namespace
 
   // --------------------------------------------------------------------------
 
+  // The duration of the waits, in ticks.
+  constexpr uint32_t wait_ticks = 3;
+  constexpr os::estd::chrono::systicks wait_duration{ wait_ticks };
+
+  // Call a function which must wait for `wait_ticks`, at different moments of
+  // a tick, and return the average duration, in percents of the requested one.
+  // The high resolution clock is used, since the clocks of the functions
+  // tested count only entire ticks.
+  // The moments are uniform in a tick, so the average is half a tick longer
+  // than requested (117%), and it would be half a tick shorter (85%) if the
+  // elapsed part of the present tick were not considered. The shortest call
+  // cannot be tested on a host, which may deliver a tick late, and the next
+  // one in time.
+  template <typename Function_T>
+  uint32_t
+  average_percents (Function_T function)
+  {
+    constexpr uint32_t steps = 8;
+    const clock::timestamp_t cycles_per_tick
+        = hrclock.input_clock_frequency_hz () / clock_systick::frequency_hz;
+    clock::timestamp_t total = 0;
+    for (uint32_t i = 0; i < steps; ++i)
+      {
+        // Start at the beginning of a tick, then advance in it. The limit ends
+        // the loop if the clock is broken.
+        sysclock.sleep_for (1);
+        clock::timestamp_t begin = hrclock.now ();
+        for (uint32_t n = 0;
+             n < 1000000
+             && hrclock.now () - begin < i * cycles_per_tick / steps;
+             ++n)
+          {
+            __asm__ volatile ("" ::: "memory");
+          }
+
+        begin = hrclock.now ();
+        function ();
+        total += hrclock.now () - begin;
+      }
+    return static_cast<uint32_t> (total * 100
+                                  / (steps * wait_ticks * cycles_per_tick));
+  }
+
+  // The high resolution clock of QEMU is not exact, and may step back by up to
+  // two ticks (see `clocks.cpp`), so the durations are only reported there.
+#if defined(OS_TEST_HRCLOCK_BACKWARDS_REPORT_ONLY) \
+    && OS_TEST_HRCLOCK_BACKWARDS_REPORT_ONLY
+  constexpr uint32_t least_percents = 0;
+#else
+  constexpr uint32_t least_percents = 100;
+#endif
+
+  void
+  check_timing (mt::suite& ts)
+  {
+    // ISO C++ requires the functions with a duration to wait at least for that
+    // duration. The present tick is partly elapsed, so the durations of the
+    // RTOS, counted from its beginning, are shorter.
+    ts.test ("sleep_for()", [] (auto& t)
+      {
+        uint32_t percents = average_percents ([]
+          { os::estd::this_thread::sleep_for (wait_duration); });
+
+        t.expect (mt::ge (percents, least_percents)) << "percents";
+      });
+
+    // As above, for a condition variable which is not notified.
+    ts.test ("condition_variable, wait_for()", [] (auto& t)
+      {
+        os::estd::mutex mx;
+        os::estd::condition_variable cv;
+        std::unique_lock<os::estd::mutex> lock{ mx };
+        int timeouts = 0;
+        uint32_t percents = average_percents ([&]
+          {
+            timeouts += (cv.wait_for (lock, wait_duration)
+                         == os::estd::cv_status::timeout);
+          });
+
+        t.expect (mt::ge (percents, least_percents)) << "percents";
+        t.expect (mt::eq (timeouts, 8)) << "the results";
+      });
+
+    // As above, with a predicate, which uses other functions.
+    ts.test ("condition_variable, wait_for(), predicate", [] (auto& t)
+      {
+        os::estd::mutex mx;
+        os::estd::condition_variable cv;
+        std::unique_lock<os::estd::mutex> lock{ mx };
+        int timeouts = 0;
+        uint32_t percents = average_percents ([&] {
+            timeouts
+                += !cv.wait_for (lock, wait_duration, [] { return false; });
+          });
+
+        t.expect (mt::ge (percents, least_percents)) << "percents";
+        t.expect (mt::eq (timeouts, 8)) << "the results";
+      });
+
+    // A timeout must not be reported before the deadline. The clock has a
+    // resolution higher than a tick, and the deadline is not at the beginning
+    // of a tick.
+    ts.test ("condition_variable, wait_until()", [] (auto& t)
+      {
+        using hr_clock = os::estd::chrono::high_resolution_clock;
+        os::estd::mutex mx;
+        os::estd::condition_variable cv;
+        std::unique_lock<os::estd::mutex> lock{ mx };
+        int timeouts = 0;
+        uint32_t percents = average_percents ([&]
+          {
+            timeouts += (cv.wait_until (lock, hr_clock::now () + wait_duration)
+                         == os::estd::cv_status::timeout);
+          });
+
+        t.expect (mt::ge (percents, least_percents)) << "percents";
+        t.expect (mt::eq (timeouts, 8)) << "the results";
+      });
+
+    // A deadline which already passed must not suspend the thread. The clock
+    // counts the ticks with an unsigned type, in which the time left would be
+    // very long.
+    ts.test ("condition_variable, wait_until(), passed", [] (auto& t)
+      {
+        using tick_clock = os::estd::chrono::systick_clock;
+        os::estd::mutex mx;
+        os::estd::condition_variable cv;
+        std::unique_lock<os::estd::mutex> lock{ mx };
+        sysclock.sleep_for (2);
+        os::estd::cv_status status = cv.wait_until (
+            lock, tick_clock::now () - os::estd::chrono::systicks{ 2 });
+
+        t.expect (status == os::estd::cv_status::timeout) << "timeout";
+        t.expect (lock.owns_lock ()) << "the mutex is owned";
+      });
+
+    // The timed functions of the mutexes must also wait at least for the
+    // duration. The mutex is locked by the current thread; the normal one
+    // is not recursive, so the thread waits for itself.
+    ts.test ("timed_mutex, try_lock_for()", [] (auto& t)
+      {
+        os::estd::timed_mutex mx;
+        int refused = 0;
+        mx.lock ();
+        uint32_t percents = average_percents ([&]
+          { refused += !mx.try_lock_for (wait_duration); });
+        mx.unlock ();
+
+        t.expect (mt::ge (percents, least_percents)) << "percents";
+        t.expect (mt::eq (refused, 8)) << "the results";
+      });
+
+    // The deadline of sleep_until() is at a tick, so the thread must wake up at
+    // that tick, not at the next one. Some late calls are accepted, since a
+    // tick may occur before the clock is read, but not all.
+    ts.test ("sleep_until()", [] (auto& t)
+      {
+        using tick_clock = os::estd::chrono::systick_clock;
+        using steady_clock = os::estd::chrono::steady_clock;
+        int early = 0;
+        int late = 0;
+        for (int i = 0; i < 5; ++i)
+          {
+            auto deadline = tick_clock::now () + wait_duration;
+            os::estd::this_thread::sleep_until (deadline);
+            auto now = tick_clock::now ();
+            early += (now < deadline);
+            late += (now > deadline);
+
+            auto steady_deadline = steady_clock::now () + wait_duration;
+            os::estd::this_thread::sleep_until (steady_deadline);
+            auto steady_now = steady_clock::now ();
+            early += (steady_now < steady_deadline);
+            late += (steady_now > steady_deadline);
+          }
+
+        t.expect (mt::eq (early, 0)) << "early";
+        t.expect (mt::lt (late, 10)) << "late";
+      });
+  }
+
+  // --------------------------------------------------------------------------
+
 #if defined(TEST_HAS_THREAD_EXCEPTIONS)
 
 #pragma GCC diagnostic push
@@ -230,6 +418,9 @@ namespace
 
 static mt::static_suite ts_iso_cpp_mutexes{ "ISO C++ - mutexes", tr,
                                             check_mutexes };
+
+static mt::static_suite ts_iso_cpp_timing{ "ISO C++ - timing", tr,
+                                           check_timing };
 
 #if defined(TEST_HAS_THREAD_EXCEPTIONS)
 static mt::static_suite ts_iso_cpp_threads{ "ISO C++ - threads", tr,
