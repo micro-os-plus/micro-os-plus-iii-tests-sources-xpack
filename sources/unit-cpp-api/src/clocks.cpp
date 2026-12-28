@@ -195,6 +195,23 @@ namespace
             << cycles_per_tick << "per tick, with" << crossed
             << "rounds over a tick";
       });
+
+    // As for POSIX clock_nanosleep(), a completed sleep is a success, for all
+    // the clocks; ETIMEDOUT remains the result of the timed waits.
+    ts.test ("The results of the sleeps", [] (auto& t)
+      {
+        result_t res_for = sysclock.sleep_for (2);
+        result_t res_until = sysclock.sleep_until (sysclock.now () + 2);
+        // The present second, so that the test does not wait for long.
+        result_t res_adjustable = rtclock.sleep_until (rtclock.now ());
+        result_t res_wait = sysclock.wait_for (2);
+
+        t.expect (mt::eq (res_for, result::ok)) << "sleep_for()";
+        t.expect (mt::eq (res_until, result::ok)) << "sleep_until()";
+        t.expect (mt::eq (res_adjustable, result::ok))
+            << "sleep_until(), adjustable clock";
+        t.expect (mt::eq (res_wait, ETIMEDOUT)) << "wait_for()";
+      });
   }
 } // namespace
 

@@ -126,6 +126,15 @@ namespace
         t.expect (mt::eq (static_cast<int> (status_again), osErrorResource))
             << "full again";
       });
+
+    // CMSIS defines `osEventTimeout` for a completed delay.
+    ts.test ("osDelay()", [] (auto& t)
+      {
+        osStatus status = osDelay (2);
+
+        t.expect (mt::eq (static_cast<int> (status), osEventTimeout))
+            << "completed";
+      });
   }
 } // namespace
 

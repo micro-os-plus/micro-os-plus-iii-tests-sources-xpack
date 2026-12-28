@@ -107,9 +107,9 @@ namespace
 
         // Still scheduled.
         this_thread::yield ();
-        // sleep_for() returns ETIMEDOUT when it completes, which shows that
+        // sleep_for() returns result::ok when it completes, which shows that
         // the thread is still resumed by the scheduler.
-        t.expect (mt::eq (sysclock.sleep_for (1), ETIMEDOUT))
+        t.expect (mt::eq (sysclock.sleep_for (1), result::ok))
             << "still scheduled";
       });
 

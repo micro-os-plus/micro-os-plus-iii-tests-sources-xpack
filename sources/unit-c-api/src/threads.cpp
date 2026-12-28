@@ -310,7 +310,7 @@ namespace
         t.expect (mt::eq (interrupt_pending, EINTR)) << "second wait";
         // The call which clears the flag returns its previous value.
         t.expect (interrupt_previous) << "the flag was set";
-        t.expect (mt::eq (interrupt_cleared, ETIMEDOUT)) << "third wait";
+        t.expect (mt::eq (interrupt_cleared, os_ok)) << "third wait";
         // The long waits (1000 ticks each) ended early.
         t.expect (mt::lt (os_sysclock_steady_now () - begin, 1000U))
             << "the waits were interrupted";
