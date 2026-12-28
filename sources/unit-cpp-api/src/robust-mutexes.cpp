@@ -293,7 +293,7 @@ namespace
         thread* owner = mx.owner ();
 
         t.expect (mt::eq (res_timed, ETIMEDOUT)) << "timed_lock()";
-        t.expect (mt::eq (res_try, EWOULDBLOCK)) << "try_lock()";
+        t.expect (mt::eq (res_try, EBUSY)) << "try_lock()";
         t.expect (mt::eq (res_unlock, EPERM)) << "unlock()";
         t.expect (owner == nullptr) << "no owner";
         check_reset (t, mx);

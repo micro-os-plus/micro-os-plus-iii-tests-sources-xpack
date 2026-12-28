@@ -442,7 +442,7 @@ namespace
         th1.join ();
 
         t.expect (mt::eq (prio_after, prio)) << "the priority of the owner";
-        t.expect (mt::eq (a1.res, EWOULDBLOCK)) << "try_lock()";
+        t.expect (mt::eq (a1.res, EBUSY)) << "try_lock()";
       });
 
     // A thread which locks a mutex, for which others already wait, inherits

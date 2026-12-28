@@ -85,6 +85,7 @@ target_sources (
   test-unit-c-api-private-interface
   INTERFACE "src/main.cpp"
             "src/clocks.cpp"
+            "src/cmsis-os.cpp"
             "src/memory.cpp"
             "src/message-queues.cpp"
             "src/structures.cpp"

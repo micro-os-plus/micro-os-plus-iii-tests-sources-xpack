@@ -221,7 +221,67 @@ namespace
     // As above, with the woken waiter interrupted.
     ts.test ("Interrupted after unlock()", check_single_wake_up, true);
   }
+
+  // --------------------------------------------------------------------------
+
+  // The owner calls all the lock functions again.
+  void
+  check_owner_locks (mt::test_case& t, mutex& mx, result_t expected_try,
+                     result_t expected_timed)
+  {
+    result_t res_try = mx.try_lock ();
+    result_t res_timed = mx.timed_lock (2);
+
+    t.expect (mt::eq (res_try, expected_try)) << "try_lock()";
+    t.expect (mt::eq (res_timed, expected_timed)) << "timed_lock()";
+  }
+
+  void
+  check_try_lock (mt::suite& ts)
+  {
+    // POSIX requires EBUSY from pthread_mutex_trylock() for a mutex which is
+    // locked, by any thread, the calling one included. Only the functions
+    // which wait report a deadlock, or, as here, a normal mutex, a timeout.
+    ts.test ("Normal, locked by the caller", [] (auto& t)
+      {
+        mutex mx{ "mx-try" };
+        mx.lock ();
+        check_owner_locks (t, mx, EBUSY, ETIMEDOUT);
+        mx.unlock ();
+      });
+
+    // As above, for an error-checking mutex.
+    ts.test ("Error checking, locked by the caller", [] (auto& t)
+      {
+        mutex::attributes attr;
+        attr.mx_type = mutex::type::errorcheck;
+        mutex mx{ "mx-try", attr };
+        mx.lock ();
+        check_owner_locks (t, mx, EBUSY, EDEADLK);
+        mx.unlock ();
+      });
+
+    // A recursive mutex at the limit of its count is not busy; the owner must
+    // receive EAGAIN at once from all the functions, and not wait for itself.
+    ts.test ("Recursive, at the limit of the count", [] (auto& t)
+      {
+        mutex::attributes_recursive attr;
+        attr.mx_max_count = 2;
+        mutex mx{ "mx-try", attr };
+        mx.lock ();
+        mx.lock ();
+        check_owner_locks (t, mx, EAGAIN, EAGAIN);
+        result_t res = mx.lock ();
+        mx.unlock ();
+        mx.unlock ();
+
+        t.expect (mt::eq (res, EAGAIN)) << "lock()";
+      });
+  }
 } // namespace
+
+static mt::static_suite ts_try_lock{ "Mutexes - try_lock()", tr,
+                                     check_try_lock };
 
 static mt::static_suite ts_priority_inheritance{
   "Mutexes - priority inheritance", tr, check_priority_inheritance
