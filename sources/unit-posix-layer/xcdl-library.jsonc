@@ -55,7 +55,7 @@
       "dependencies": [
         "micro-os-plus.iii.rtos",
         "micro-os-plus.iii.rtos.posix-layer-standard",
-        "micro-os-plus.micro-test-plus"
+        "micro-os-plus.micro-test-plus.static-library"
       ]
     }
   ]

@@ -140,7 +140,7 @@ target_link_libraries (
   test-unit-posix-layer-interface
   INTERFACE "micro-os-plus::iii-rtos"
             "micro-os-plus::iii-rtos-posix-layer-standard"
-            "micro-os-plus::micro-test-plus"
+            "micro-os-plus::micro-test-plus-static-library"
 )
 
 if (COMMAND xpack_display_target_lists)
