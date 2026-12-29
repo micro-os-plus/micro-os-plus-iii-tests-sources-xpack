@@ -5,18 +5,23 @@
   "copyright": "Copyright (c) 2026 Liviu Ionescu. All rights reserved.",
   "cdlComponents": [
     {
-      "id": "test.mutex-stress",
-      "display": "Mutex Stress Test",
-      "description": "The source code for a mutex stress test",
+      "id": "test.unit",
+      "display": "Unit Test",
+      "description": "The source code for the unit tests",
       "publicIncludeFolders": [
         "include"
       ],
       "sourceFiles": [
         "src/main.cpp",
-        "src/test.cpp"
+        "src/test-c-api.c",
+        "src/test-memory.cpp",
+        "src/test-posix-io.cpp",
+        "src/test-posix-layer.cpp",
+        "src/test-rtos.cpp"
       ],
       "dependencies": [
-        "micro-os-plus.iii.rtos"
+        "micro-os-plus.iii.rtos",
+        "micro-os-plus.iii.rtos.posix-layer-standard"
       ]
     }
   ]

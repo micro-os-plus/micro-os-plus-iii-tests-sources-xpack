@@ -5,20 +5,21 @@
   "copyright": "Copyright (c) 2026 Liviu Ionescu. All rights reserved.",
   "cdlComponents": [
     {
-      "id": "test.unit-posix-io",
-      "display": "Unit Test of the µOS++ POSIX I/O",
-      "description": "The source code for the unit test of the µOS++ POSIX I/O",
+      "id": "test.unit-c-api",
+      "display": "Unit Test of the C API",
+      "description": "The source code for the unit test of the C API",
       "publicIncludeFolders": [
         "include"
       ],
       "sourceFiles": [
         "src/main.cpp",
-        "src/block-devices.cpp",
-        "src/errno.cpp",
-        "src/file-systems.cpp",
-        "src/simulated-devices.cpp",
-        "src/sockets.cpp",
-        "src/writev.cpp"
+        "src/clocks.cpp",
+        "src/cmsis-os.cpp",
+        "src/memory.cpp",
+        "src/message-queues.cpp",
+        "src/structures.cpp",
+        "src/threads.cpp",
+        "src/timers.cpp"
       ],
       "dependencies": [
         "micro-os-plus.iii.rtos",

@@ -5,23 +5,25 @@
   "copyright": "Copyright (c) 2026 Liviu Ionescu. All rights reserved.",
   "cdlComponents": [
     {
-      "id": "test.unit",
-      "display": "Unit Test",
-      "description": "The source code for the unit tests",
+      "id": "test.rtos-apis",
+      "display": "RTOS APIs Test",
+      "description": "The source code for the RTOS APIs test",
       "publicIncludeFolders": [
         "include"
       ],
       "sourceFiles": [
         "src/main.cpp",
         "src/test-c-api.c",
-        "src/test-memory.cpp",
-        "src/test-posix-io.cpp",
-        "src/test-posix-layer.cpp",
-        "src/test-rtos.cpp"
+        "src/test-chan-fatfs.cpp",
+        "src/test-cmsis-os1.cpp",
+        "src/test-cpp-api.cpp",
+        "src/test-cpp-mem.cpp",
+        "src/test-iso-api.cpp",
+        "src/test-posix-io-api.cpp",
+        "src/instrumentation-config.cpp"
       ],
       "dependencies": [
-        "micro-os-plus.iii.rtos",
-        "micro-os-plus.iii.rtos.posix-layer-standard"
+        "micro-os-plus.iii.rtos"
       ]
     }
   ]
