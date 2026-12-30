@@ -21,14 +21,14 @@
 // Cortex-M.
 #if defined(__ARM_ARCH_PROFILE) && (__ARM_ARCH_PROFILE == 'M')
 
-// With 4 bits NVIC, there are 16 levels, 0 = highest, 15 = lowest
+// Do not define `OS_INTEGER_RTOS_CRITICAL_SECTION_INTERRUPT_PRIORITY`, as the
+// common configuration of the platforms does. The validator enables the
+// interrupt 0 without setting its priority, which remains 0, the highest;
+// with a limit, the system calls are not valid in its handler, and
+// `TC_SignalInterrupts` fails the `is_priority_valid()` assertion.
 
-// assertion "port::interrupts::is_priority_valid ()" failed
-// // Mainline (v7-M, v7E-M, v8-M Main, v8.1-M) has BASEPRI.
-// #if (__ARM_ARCH_ISA_THUMB == 2)
-// // Disable all interrupts from 15 to 4, keep 3-2-1 enabled
-// #define OS_INTEGER_RTOS_CRITICAL_SECTION_INTERRUPT_PRIORITY (4)
-// #endif // (__ARM_ARCH_ISA_THUMB == 2)
+// Do not define `OS_INTEGER_RTOS_DYNAMIC_MEMORY_SIZE_BYTES` either; the
+// validator needs about 22 KB, more than the common configuration allows.
 
 #define OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES (4000)
 
@@ -43,7 +43,8 @@
 
 #endif // architecture
 
-// Short queues, up to 255 messages; the other tests use the default (16 bits).
+// Short queues, up to 255 messages. The validator also passes with the default
+// (16 bits), used by all the other tests; this is the only test of this option.
 #define OS_BOOL_RTOS_MESSAGE_QUEUE_SIZE_16BITS (false)
 
 // ----------------------------------------------------------------------------

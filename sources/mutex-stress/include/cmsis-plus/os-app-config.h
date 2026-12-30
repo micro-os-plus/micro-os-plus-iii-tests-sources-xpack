@@ -29,6 +29,11 @@
 #define OS_INTEGER_RTOS_CRITICAL_SECTION_INTERRUPT_PRIORITY (4)
 #endif // (__ARM_ARCH_ISA_THUMB == 2)
 
+// Do not define `OS_INTEGER_RTOS_DYNAMIC_MEMORY_SIZE_BYTES`, as the common
+// configuration of the platforms does. The stacks of the 11 threads are
+// allocated dynamically, and the test needs about 29 KB, more than the common
+// configuration allows; with it, the test fails with `std::bad_alloc`.
+
 #define OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES (4000)
 
 // ----------------------------------------------------------------------------
@@ -41,6 +46,10 @@
   (4 * os::rtos::port::stack::default_size_bytes)
 
 #endif // architecture
+
+// The thread statistics and the instrumentation, enabled in the common
+// configuration, are not enabled here, so that the RTOS is also tested without
+// them, with the default size of the message queues.
 
 // ----------------------------------------------------------------------------
 
