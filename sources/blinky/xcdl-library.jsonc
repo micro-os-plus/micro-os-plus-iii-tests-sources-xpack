@@ -8,14 +8,11 @@
       "id": "test.blinky",
       "display": "Blinky Test",
       "description": "The source code for a blinky test",
-      "publicIncludeFolders": [
-        "include"
-      ],
       "sourceFiles": [
         "src/main.cpp"
       ],
       "dependencies": [
-        "micro-os-plus.iii.rtos"
+        "micro-os-plus.iii.rtos.objects-library"
       ]
     }
   ]

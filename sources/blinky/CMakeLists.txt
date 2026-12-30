@@ -67,8 +67,6 @@ endif ()
 # public parts of the dependencies.
 add_library (test-blinky-public-interface INTERFACE EXCLUDE_FROM_ALL)
 
-target_include_directories (test-blinky-public-interface INTERFACE "include")
-
 target_link_libraries (
   test-blinky-public-interface
   INTERFACE "micro-os-plus-iii-rtos-public-interface"
@@ -91,7 +89,7 @@ target_link_libraries (
 )
 
 target_link_libraries (
-  test-blinky-interface INTERFACE "micro-os-plus::iii-rtos"
+  test-blinky-interface INTERFACE "micro-os-plus::iii-rtos-objects-library"
 )
 
 if (COMMAND xpack_display_target_lists)

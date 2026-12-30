@@ -74,7 +74,7 @@ target_include_directories (
 target_link_libraries (
   test-unit-posix-layer-public-interface
   INTERFACE "micro-os-plus-iii-rtos-public-interface"
-            "micro-os-plus-iii-rtos-posix-layer-standard-public-interface"
+            "micro-os-plus-iii-rtos-posix-layer-public-interface"
             "micro-os-plus-micro-test-plus-public-interface"
 )
 
@@ -138,8 +138,8 @@ target_link_libraries (
 
 target_link_libraries (
   test-unit-posix-layer-interface
-  INTERFACE "micro-os-plus::iii-rtos"
-            "micro-os-plus::iii-rtos-posix-layer-standard"
+  INTERFACE "micro-os-plus::iii-rtos-objects-library"
+            "micro-os-plus::iii-rtos-posix-layer"
             "micro-os-plus::micro-test-plus-static-library"
 )
 

@@ -43,7 +43,7 @@
         "src/waiters.cpp"
       ],
       "dependencies": [
-        "micro-os-plus.iii.rtos",
+        "micro-os-plus.iii.rtos.objects-library",
         "micro-os-plus.micro-test-plus.static-library"
       ]
     }

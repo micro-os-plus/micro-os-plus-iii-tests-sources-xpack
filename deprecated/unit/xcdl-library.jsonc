@@ -21,6 +21,7 @@
       ],
       "dependencies": [
         "micro-os-plus.iii.rtos",
+        "micro-os-plus.iii.rtos.posix-layer",
         "micro-os-plus.iii.rtos.posix-layer-standard"
       ]
     }

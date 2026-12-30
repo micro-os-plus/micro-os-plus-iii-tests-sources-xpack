@@ -104,7 +104,7 @@ target_link_libraries (
 
 target_link_libraries (
   test-unit-posix-io-interface
-  INTERFACE "micro-os-plus::iii-rtos"
+  INTERFACE "micro-os-plus::iii-rtos-objects-library"
             "micro-os-plus::micro-test-plus-static-library"
 )
 

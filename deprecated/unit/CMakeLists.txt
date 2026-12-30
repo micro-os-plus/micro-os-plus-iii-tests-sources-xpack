@@ -1,6 +1,6 @@
 # -----------------------------------------------------------------------------
-# DO NOT EDIT! Automatically generated from template file:
-# sources/unit/xcdl-library.jsonc
+# DO NOT EDIT! Automatically generated from xcdl file:
+# deprecated/unit/xcdl-library.jsonc
 #
 # This file is part of the µOS++ project (https://micro-os-plus.github.io/).
 # Copyright (c) 2021-2026 Liviu Ionescu. All rights reserved.
@@ -15,7 +15,7 @@
 
 # This file is intended to be used by applications via:
 #
-# `add_subdirectory("sources/unit")`
+# `add_subdirectory("deprecated/unit")`
 #
 # This creates libraries that can be linked to a target with:
 #
@@ -25,7 +25,7 @@
 
 # -----------------------------------------------------------------------------
 
-message (VERBOSE "Processing 'sources/unit/'...")
+message (VERBOSE "Processing 'deprecated/unit/'...")
 
 # -----------------------------------------------------------------------------
 
@@ -72,6 +72,7 @@ target_include_directories (test-unit-public-interface INTERFACE "include")
 target_link_libraries (
   test-unit-public-interface
   INTERFACE "micro-os-plus-iii-rtos-public-interface"
+            "micro-os-plus-iii-rtos-posix-layer-public-interface"
             "micro-os-plus-iii-rtos-posix-layer-standard-public-interface"
 )
 
@@ -97,8 +98,9 @@ target_link_libraries (
 )
 
 target_link_libraries (
-  test-unit-interface INTERFACE "micro-os-plus::iii-rtos"
-                                "micro-os-plus::iii-rtos-posix-layer-standard"
+  test-unit-interface
+  INTERFACE "micro-os-plus::iii-rtos" "micro-os-plus::iii-rtos-posix-layer"
+            "micro-os-plus::iii-rtos-posix-layer-standard"
 )
 
 if (COMMAND xpack_display_target_lists)

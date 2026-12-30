@@ -8,14 +8,11 @@
       "id": "test.tiny-usart",
       "display": "Tiny USART Test",
       "description": "The source code for a test that sends text through a USART driver",
-      "publicIncludeFolders": [
-        "include"
-      ],
       "sourceFiles": [
         "src/main.cpp"
       ],
       "dependencies": [
-        "micro-os-plus.iii.rtos"
+        "micro-os-plus.iii.rtos.objects-library"
       ]
     }
   ]

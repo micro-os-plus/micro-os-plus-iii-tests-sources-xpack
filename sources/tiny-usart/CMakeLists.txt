@@ -67,10 +67,6 @@ endif ()
 # public parts of the dependencies.
 add_library (test-tiny-usart-public-interface INTERFACE EXCLUDE_FROM_ALL)
 
-target_include_directories (
-  test-tiny-usart-public-interface INTERFACE "include"
-)
-
 target_link_libraries (
   test-tiny-usart-public-interface
   INTERFACE "micro-os-plus-iii-rtos-public-interface"
@@ -93,7 +89,7 @@ target_link_libraries (
 )
 
 target_link_libraries (
-  test-tiny-usart-interface INTERFACE "micro-os-plus::iii-rtos"
+  test-tiny-usart-interface INTERFACE "micro-os-plus::iii-rtos-objects-library"
 )
 
 if (COMMAND xpack_display_target_lists)

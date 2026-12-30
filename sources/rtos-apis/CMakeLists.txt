@@ -102,7 +102,7 @@ target_link_libraries (
 )
 
 target_link_libraries (
-  test-rtos-apis-interface INTERFACE "micro-os-plus::iii-rtos"
+  test-rtos-apis-interface INTERFACE "micro-os-plus::iii-rtos-objects-library"
 )
 
 if (COMMAND xpack_display_target_lists)

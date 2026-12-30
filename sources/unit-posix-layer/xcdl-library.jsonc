@@ -53,8 +53,8 @@
         "src/timers.cpp"
       ],
       "dependencies": [
-        "micro-os-plus.iii.rtos",
-        "micro-os-plus.iii.rtos.posix-layer-standard",
+        "micro-os-plus.iii.rtos.objects-library",
+        "micro-os-plus.iii.rtos.posix-layer",
         "micro-os-plus.micro-test-plus.static-library"
       ]
     }
