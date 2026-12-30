@@ -43,6 +43,9 @@
 
 #endif // architecture
 
+// Short queues, up to 255 messages; the other tests use the default (16 bits).
+#define OS_BOOL_RTOS_MESSAGE_QUEUE_SIZE_16BITS (false)
+
 // ----------------------------------------------------------------------------
 
 #if defined(USE_FREERTOS)
