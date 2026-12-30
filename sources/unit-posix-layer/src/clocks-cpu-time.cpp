@@ -158,7 +158,9 @@ namespace
 
     // The clock of another thread is needed to measure it from outside. A
     // helper thread spins for ten ticks, and then blocks, and its clock is
-    // read while blocked, and after it is joined.
+    // read while blocked, and after it is joined. The helper has a higher
+    // priority, so that the test continues only after the helper is blocked;
+    // with the same priority, its time slice may end before `sem_wait()`.
     ts.test ("pthread_getcpuclockid(), other thread", [] (auto& t)
       {
         clockid_t own{};
@@ -166,8 +168,8 @@ namespace
 
         sem_init (&cpu_spun, 0, 0);
         sem_init (&cpu_release, 0, 0);
-        pthread_t th{};
-        pthread_create (&th, nullptr, cpu_time_thread, nullptr);
+        pthread_t th = create_thread_at (t, current_priority () + 1,
+                                         cpu_time_thread, nullptr);
         sem_wait (&cpu_spun);
         clockid_t other{};
         t.expect (mt::eq (pthread_getcpuclockid (th, &other), 0))
