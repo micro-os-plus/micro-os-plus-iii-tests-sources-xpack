@@ -137,7 +137,7 @@ if (COMMAND xpack_display_target_lists)
 endif ()
 
 # -----------------------------------------------------------------------------
-# Alias.
+# Aliases.
 
 # Export an alias target using namespaced syntax (Project::Target). This is the
 # canonical pattern for consumption via target_link_libraries(), whether the
@@ -148,7 +148,13 @@ endif ()
 # read-only; properties must be set on the underlying target, not on the alias
 # itself.
 # https://cmake.org/cmake/help/v3.20/command/add_library.html#alias-libraries
+
+add_library (test::unit-cpp-api-public ALIAS test-unit-cpp-api-public-interface)
+message (VERBOSE
+         "a> test::unit-cpp-api-public -> test-unit-cpp-api-public-interface"
+)
+
 add_library (test::unit-cpp-api ALIAS test-unit-cpp-api-interface)
-message (VERBOSE "> test::unit-cpp-api -> test-unit-cpp-api-interface")
+message (VERBOSE "a> test::unit-cpp-api -> test-unit-cpp-api-interface")
 
 # -----------------------------------------------------------------------------

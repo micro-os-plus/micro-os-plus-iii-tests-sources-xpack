@@ -99,7 +99,7 @@ if (COMMAND xpack_display_target_lists)
 endif ()
 
 # -----------------------------------------------------------------------------
-# Alias.
+# Aliases.
 
 # Export an alias target using namespaced syntax (Project::Target). This is the
 # canonical pattern for consumption via target_link_libraries(), whether the
@@ -110,7 +110,11 @@ endif ()
 # read-only; properties must be set on the underlying target, not on the alias
 # itself.
 # https://cmake.org/cmake/help/v3.20/command/add_library.html#alias-libraries
+
+add_library (test::blinky-public ALIAS test-blinky-public-interface)
+message (VERBOSE "a> test::blinky-public -> test-blinky-public-interface")
+
 add_library (test::blinky ALIAS test-blinky-interface)
-message (VERBOSE "> test::blinky -> test-blinky-interface")
+message (VERBOSE "a> test::blinky -> test-blinky-interface")
 
 # -----------------------------------------------------------------------------
