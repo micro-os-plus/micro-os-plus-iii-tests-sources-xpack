@@ -61,6 +61,13 @@
       "xpm-deep-clean": "del-cli xpacks",
       "xpm-install": "xpm install",
       "xpm-link": "xpm link",
+      "update-and-format": [
+        "npm run generate-top-commons",
+        "xpm run xcdl-export",
+        "xpm run cmake-format",
+        "xpm run clang-format",
+        "xpm run jsonc-format"
+      ],
       "xcdl-export": "node maintenance/scripts/xcdl-export.mjs --skip-meson \"sources/**/xcdl-*.json*\" --quiet",
       "cmake-format": "node maintenance/scripts/cmake-format.mjs",
       "clang-format": "node maintenance/scripts/clang-format.mjs \"sources/**/*.{c,cpp,h}\"",

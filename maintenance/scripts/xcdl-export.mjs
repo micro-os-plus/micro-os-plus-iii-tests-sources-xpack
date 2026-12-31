@@ -308,7 +308,12 @@ const flattenCompilerOptions = (options, what) => {
 // - `publicLinkerOptions`, `privateLinkerOptions`: the link options;
 // - `hasSources`: whether there are source files to compile;
 // - `staticArtefact`, `objectsArtefact`: the artefacts requested in
-//   `cdlArtefacts`, or null;
+//   `cdlArtefacts`, or null; the `components` of an artefact are those
+//   listed in its `dependencies`, by default the component itself; the
+//   sources of each, and those of its own dependencies, are compiled into
+//   the artefact;
+// - `hasArtefactSources`: whether there may be source files to compile into
+//   the artefacts, either of the component, or of the dependencies;
 // - `publicDependencies`: the names of the public interface libraries of the
 //   dependencies; for a dependency on an artefact, the public interface
 //   library of the component that defines it.
@@ -362,12 +367,31 @@ const prepareComponents = (xcdlJson, xcdlJsoncPath) => {
           `missing fileName of artefact '${artefact.id}' in ${where}...`
         )
       }
+      if (artefact.dependencies !== undefined) {
+        checkStringArray(
+          artefact.dependencies,
+          `dependencies of artefact '${artefact.id}' in ${where}`
+        )
+      }
+      artefact.components = [
+        ...new Set(artefact.dependencies ?? [component.id]),
+      ]
+      if (!artefact.components.includes(component.id)) {
+        throw new ExpectedError(
+          `the dependencies of artefact '${artefact.id}' must include the ` +
+            `component itself in ${where}...`
+        )
+      }
       component[property] = artefact
     }
 
     if (component.dependencies !== undefined) {
       checkStringArray(component.dependencies, `dependencies of ${where}`)
     }
+    component.hasArtefactSources =
+      component.hasSources ||
+      (component.dependencies ?? []).length > 0 ||
+      artefacts.some((artefact) => artefact.components.length > 1)
     const publicDependencies = (component.dependencies ?? []).map(
       (dependency) => {
         const segments = dependency.split('.')
