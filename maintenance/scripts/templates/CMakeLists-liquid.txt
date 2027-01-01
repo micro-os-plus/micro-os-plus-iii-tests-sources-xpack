@@ -115,6 +115,7 @@ endif()
 {%- assign privateOptions = component.privateOptions %}
 {%- assign publicLinkerOptions = component.publicLinkerOptions %}
 {%- assign privateLinkerOptions = component.privateLinkerOptions %}
+{%- assign publicLinkerScripts = component.publicLinkerScriptPaths %}
 {%- assign publicDependencies = component.publicDependencies %}
 
 {%- if component.description %}
@@ -157,6 +158,23 @@ target_link_options (
   {{nameDash}}-public-interface
   INTERFACE{% for option in publicLinkerOptions %}{% if forloop.first %} {% else %}
             {% endif %}"{{option}}"{% endfor %}
+)
+{%- endif %}
+{%- if publicLinkerScripts.size > 0 %}
+
+# The linker scripts, in the order in which the linker reads them.
+target_link_options (
+  {{nameDash}}-public-interface
+  INTERFACE{% for script in publicLinkerScripts %}{% if forloop.first %} {% else %}
+            {% endif %}"-T{{script}}"{% endfor %}
+)
+
+# Relink the consumers when a script changes; only the Ninja and the Makefile
+# generators support this.
+set_property (
+  TARGET {{nameDash}}-public-interface
+  APPEND PROPERTY INTERFACE_LINK_DEPENDS{% for script in publicLinkerScripts %}
+    "{{script}}"{% endfor %}
 )
 {%- endif %}
 {%- if publicDependencies.size > 0 %}

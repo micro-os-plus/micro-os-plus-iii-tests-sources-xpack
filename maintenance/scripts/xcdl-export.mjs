@@ -300,12 +300,34 @@ const flattenCompilerOptions = (options, what) => {
   }
 }
 
+// Returns the linker scripts of a component as paths usable in CMake files.
+// The relative paths are relative to the folder of the xcdl file, and must
+// exist; those which are absolute, or start with a CMake variable, are kept.
+const resolveLinkerScripts = (scripts, xcdlFolderPath, what) => {
+  if (scripts === undefined) {
+    return []
+  }
+  checkStringArray(scripts, what)
+  return scripts.map((script) => {
+    if (script.startsWith('${') || path.isAbsolute(script)) {
+      return script
+    }
+    if (!fs.existsSync(path.join(xcdlFolderPath, script))) {
+      throw new ExpectedError(`missing linker script '${script}' in ${what}...`)
+    }
+    return `\${CMAKE_CURRENT_SOURCE_DIR}/${script}`
+  })
+}
+
 // Adds to each component the properties computed for the templates, and
 // validates the properties they are computed from. The original properties
 // are kept, since the templates may still use them.
 //
 // - `publicOptions`, `privateOptions`: the flattened compile options;
 // - `publicLinkerOptions`, `privateLinkerOptions`: the link options;
+// - `publicLinkerScriptPaths`: the linker scripts listed in
+//   `publicLinkerScripts`, in the order in which they are passed to the
+//   linker;
 // - `hasSources`: whether there are source files to compile;
 // - `staticArtefact`, `objectsArtefact`: the artefacts requested in
 //   `cdlArtefacts`, or null; the `components` of an artefact are those
@@ -333,6 +355,11 @@ const prepareComponents = (xcdlJson, xcdlJsoncPath) => {
     component.privateOptions = privateOptions.compileOptions
     component.publicLinkerOptions = publicOptions.linkOptions
     component.privateLinkerOptions = privateOptions.linkOptions
+    component.publicLinkerScriptPaths = resolveLinkerScripts(
+      component.publicLinkerScripts,
+      path.dirname(xcdlJsoncPath),
+      `publicLinkerScripts of ${where}`
+    )
 
     if (component.sourceFiles !== undefined) {
       checkStringArray(component.sourceFiles, `sourceFiles of ${where}`)
@@ -490,6 +517,20 @@ const generateFiles = (xcdlJsoncPath) => {
     path.resolve(outputFolderPath, 'CMakeLists.txt'),
     context
   )
+
+  const hasLinkerScripts = xcdlJson.cdlComponents.some(
+    (component) => component.publicLinkerScriptPaths.length > 0
+  )
+  if (
+    hasLinkerScripts &&
+    !skipMeson &&
+    !skipMesonPaths.has(path.normalize(xcdlJsoncPath))
+  ) {
+    console.warn(
+      `warning: publicLinkerScripts of '${xcdlJsoncPath}' are not added ` +
+        'to meson.build...'
+    )
+  }
 
   if (skipMeson) {
     console.log('skipping meson.build (--skip-meson)')
