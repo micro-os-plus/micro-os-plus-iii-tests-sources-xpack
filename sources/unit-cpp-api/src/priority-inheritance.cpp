@@ -274,20 +274,24 @@ namespace
       {
         mutex m1{ "pi-m1" };
         mutex m2{ "pi-m2" };
+        // Each thread keeps its first mutex long enough for the other one
+        // to lock its own, even if this thread is delayed.
+        constexpr clock::duration_t hold_ticks
+            = OS_INTEGER_TEST_STALL_TICKS + 2;
         // The timeout of the first thread ends the deadlock; it must not
         // expire before the priorities are read, even if this thread is
         // delayed.
-        link_args a1{ &m1, &m2, 2, 5 * OS_INTEGER_TEST_STALL_TICKS + 5,
-                      ENOTRECOVERABLE };
-        link_args a2{ &m2, &m1, 2, rescue_ticks, ENOTRECOVERABLE };
+        link_args a1{ &m1, &m2, hold_ticks,
+                      5 * OS_INTEGER_TEST_STALL_TICKS + 5, ENOTRECOVERABLE };
+        link_args a2{ &m2, &m1, hold_ticks, rescue_ticks, ENOTRECOVERABLE };
         link_args a3{ nullptr, &m1, 0, rescue_ticks, ENOTRECOVERABLE };
 
         thread::attributes attr;
         attr.th_priority = thread::priority::above_normal;
         thread th1{ "th-pi-d1", link_func, &a1, attr };
         thread th2{ "th-pi-d2", link_func, &a2, attr };
-        // Let the deadlock form.
-        sysclock.sleep_for (OS_INTEGER_TEST_STALL_TICKS + 2);
+        // Let the deadlock form: both delays must expire.
+        sysclock.sleep_for (hold_ticks + OS_INTEGER_TEST_STALL_TICKS + 2);
         attr.th_priority = thread::priority::high;
         thread th3{ "th-pi-d3", link_func, &a3, attr };
         thread::priority_t prio1 = th1.priority ();
