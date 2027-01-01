@@ -57,13 +57,14 @@ namespace
     return nullptr;
   }
 
-  // Hold the mutex for two timeouts.
+  // Hold the mutex for two timeouts, or more where the waiting thread may be
+  // delayed.
   void*
   mutex_owner_func (void* args)
   {
     mutex* mx = static_cast<mutex*> (args);
     mx->lock ();
-    sysclock.sleep_for (2 * timeout);
+    sysclock.sleep_for (2 * timeout + extra_ticks);
     mx->unlock ();
     return nullptr;
   }

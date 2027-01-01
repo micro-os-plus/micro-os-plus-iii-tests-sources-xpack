@@ -58,8 +58,10 @@
 // steps back. The steps measured on QEMU range from a few cycles to more
 // than one tick (up to 21385 cycles, with 16000 cycles per tick), so no
 // tolerance can separate them from a real defect, which also steps back
-// by about one tick; the platforms running on QEMU define 1.
-#if !defined(OS_TEST_HRCLOCK_BACKWARDS_REPORT_ONLY)
+// by about one tick; so it is 1 for the devices emulated by QEMU.
+#if defined(MICRO_OS_PLUS_DEVICE_QEMU_CORTEXM)
+#define OS_TEST_HRCLOCK_BACKWARDS_REPORT_ONLY 1
+#else
 #define OS_TEST_HRCLOCK_BACKWARDS_REPORT_ONLY 0
 #endif
 

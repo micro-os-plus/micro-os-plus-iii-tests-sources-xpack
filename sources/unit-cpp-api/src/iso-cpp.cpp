@@ -215,8 +215,7 @@ namespace
 
   // The high resolution clock of QEMU is not exact, and may step back by up to
   // two ticks (see `clocks.cpp`), so the durations are only reported there.
-#if defined(OS_TEST_HRCLOCK_BACKWARDS_REPORT_ONLY) \
-    && OS_TEST_HRCLOCK_BACKWARDS_REPORT_ONLY
+#if defined(MICRO_OS_PLUS_DEVICE_QEMU_CORTEXM)
   constexpr uint32_t least_percents = 0;
 #else
   constexpr uint32_t least_percents = 100;
@@ -323,8 +322,9 @@ namespace
       });
 
     // The deadline of sleep_until() is at a tick, so the thread must wake up at
-    // that tick, not at the next one. Some late calls are accepted, since a
-    // tick may occur before the clock is read, but not all.
+    // that tick, not at the next one. A late call is accepted, since a tick
+    // may occur before the clock is read; on QEMU, and on a host, which may
+    // stall, more of them, but not all.
     ts.test ("sleep_until()", [] (auto& t)
       {
         using tick_clock = os::estd::chrono::systick_clock;
@@ -347,7 +347,7 @@ namespace
           }
 
         t.expect (mt::eq (early, 0)) << "early";
-        t.expect (mt::lt (late, 10)) << "late";
+        t.expect (mt::le (late, has_strict_timing ? 1 : 9)) << "late";
       });
   }
 

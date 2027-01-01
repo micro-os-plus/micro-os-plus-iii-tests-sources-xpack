@@ -157,7 +157,8 @@ namespace
     // second thread is created in the same memory as the killed one.
     ts.test ("The waiting thread is killed", [] (auto& t)
       {
-        clock::duration_t delay = 5;
+        // The target must still run when the waiting thread is killed.
+        clock::duration_t delay = 5 + extra_ticks;
         bool volatile resumed = false;
 
         thread target{ "th-sw-jk-target", sleep_func, &delay };

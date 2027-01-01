@@ -173,7 +173,7 @@ namespace
       {
         thread th{ "th-kill1", sleeper_func, nullptr };
         // Let it start and block in sleep_for().
-        sysclock.sleep_for (1);
+        wait_until_blocked (th);
 
         t.expect (mt::eq (th.kill (), result::ok)) << "kill()";
         t.expect (mt::eq (th.state (), thread::state::destroyed)) << "state";

@@ -353,7 +353,11 @@ namespace
 
   // The deadline of the satisfied waits is far away.
   constexpr clock::duration_t far_span = 10 * span;
-  constexpr clock::duration_t max_satisfied = 5 * span;
+  // They are satisfied after two ticks. On QEMU, and on a host, the limit is
+  // half of the time to the deadline, so a wait which ignored the event still
+  // fails.
+  constexpr clock::duration_t max_satisfied
+      = has_strict_timing ? 2 + max_stall : 5 * span;
 
 #pragma GCC diagnostic push
 #if defined(__clang__) // Clang only.
@@ -415,8 +419,6 @@ namespace
           }, &sem, [&sem] (clock::timestamp_t start) {
             return sem.wait_until (start + far_span);
           });
-        // The upper limit is half of the time to the deadline, so a wait which
-        // ignored the post fails.
         expect_wait (t, actual, result::ok, 0, max_satisfied, "wait_until()");
       });
 

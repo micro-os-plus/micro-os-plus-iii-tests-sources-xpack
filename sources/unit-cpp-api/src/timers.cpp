@@ -74,8 +74,9 @@ namespace
         reset_and_sync ();
         tm.start (2);
         sysclock.sleep_for (11);
-        uint32_t count = calls;
         result_t res = tm.stop ();
+        // Read after stop(), since a tick may occur between the two.
+        uint32_t count = calls;
 
         t.expect (mt::ge (count, 4U)) << "called on each period";
         t.expect (mt::eq (res, result::ok)) << "stop()";
@@ -101,24 +102,26 @@ namespace
     // A periodic timer can have a first expiration different from its period.
     // The calls are counted before the first expiration, after it, and after
     // more periods. Nothing may happen before the first expiration (a plain
-    // period of 3 would have fired), then every 3 ticks.
+    // period of 3 would have fired), then every 3 ticks. Where this thread may
+    // be delayed, the first expiration is later, and more calls are accepted
+    // after it.
     ts.test ("Periodic, with a first expiration", [] (auto& t)
       {
         timer tm{ "tm-first", count_func, nullptr,
                   timer::periodic_initializer };
         reset_and_sync ();
-        tm.start (8, 3);
+        tm.start (8 + extra_ticks, 3);
         sysclock.sleep_for (5);
         uint32_t count_before = calls;
-        sysclock.sleep_for (5);
+        sysclock.sleep_for (5 + extra_ticks);
         uint32_t count_first = calls;
         sysclock.sleep_for (8);
         uint32_t count_later = calls;
         result_t res = tm.stop ();
 
         t.expect (mt::eq (count_before, 0U)) << "before the first expiration";
-        t.expect (
-            mt::all_of (mt::ge (count_first, 1U), mt::le (count_first, 2U)))
+        t.expect (mt::all_of (mt::ge (count_first, 1U),
+                              mt::le (count_first, 2U + extra_ticks / 3)))
             << "after the first expiration";
         t.expect (mt::ge (count_later, 3U)) << "after more periods";
         t.expect (mt::eq (res, result::ok)) << "stop()";

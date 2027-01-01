@@ -180,7 +180,8 @@ namespace
       }
   }
 
-  constexpr clock::duration_t ticks = 5;
+  // The timeout; the object must become available before it expires.
+  constexpr clock::duration_t ticks = 5 + extra_ticks;
 
   void
   check_wait (mt::test_case& t, uint8_t kind, clock::duration_t timeout,

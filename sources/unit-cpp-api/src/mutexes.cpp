@@ -63,7 +63,8 @@ namespace
         thread::priority_t prio = crt.priority ();
 
         mx.lock ();
-        mutex_wait_args a{ &mx, 5, ENOTRECOVERABLE, false };
+        // The timeout must not expire before the boosted priority is read.
+        mutex_wait_args a{ &mx, 5 + extra_ticks, ENOTRECOVERABLE, false };
         thread::attributes attr;
         attr.th_priority = thread::priority::high;
         thread th{ "th-pi0", mutex_lock_func, &a, attr };
@@ -135,7 +136,7 @@ namespace
         thread::priority_t prio_boosted = crt.priority ();
         th.interrupt ();
         // Let the waiter run and leave.
-        sysclock.sleep_for (1);
+        sysclock.sleep_for (1 + extra_ticks);
         bool done = a.done;
         thread::priority_t prio_after = crt.priority ();
         thread* owner = mx.owner ();
@@ -164,7 +165,8 @@ namespace
     mutex::attributes mx_attr;
     mx_attr.mx_interruptible = is_interrupted;
     mutex mx{ "mx-lw", mx_attr };
-    const clock::duration_t timeout = is_interrupted ? 0 : 5;
+    // It must not expire before the mutex is unlocked.
+    const clock::duration_t timeout = is_interrupted ? 0 : 5 + extra_ticks;
 
     mx.lock ();
     mutex_wait_args a{ &mx, timeout, ENOTRECOVERABLE, false };

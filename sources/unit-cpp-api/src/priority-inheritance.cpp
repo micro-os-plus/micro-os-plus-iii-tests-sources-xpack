@@ -120,7 +120,8 @@ namespace
   void
   check_chain_event (mt::test_case& t, chain_event event)
   {
-    constexpr clock::duration_t short_ticks = 5;
+    // It must not expire before the chain is complete.
+    constexpr clock::duration_t short_ticks = 5 + extra_ticks;
 
     thread& crt = this_thread::thread ();
     thread::priority_t prio = crt.priority ();
@@ -505,7 +506,8 @@ namespace
     ts.test ("reset()", [] (auto& t)
       {
         mutex m1{ "pi-m1" };
-        link_args a1{ nullptr, &m1, 3, 0, ENOTRECOVERABLE };
+        // The owner sleeps until the other thread waits.
+        link_args a1{ nullptr, &m1, 3 + extra_ticks, 0, ENOTRECOVERABLE };
         link_args a2{ nullptr, &m1, 0, rescue_ticks, ENOTRECOVERABLE };
 
         thread::attributes attr;

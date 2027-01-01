@@ -45,22 +45,6 @@ using namespace os::rtos;
 
 // ----------------------------------------------------------------------------
 
-// When non-zero, the clock monotonicity test only reports the backwards
-// steps of the high resolution clock, without failing. It is 0 (strict:
-// any step back fails the test) by default, for the native and the
-// hardware platforms, where the clock is exact.
-// QEMU raises the SysTick pending flag some time after the counter
-// reloaded, so a read in between cannot detect the wrap and the clock
-// steps back. The steps measured on QEMU range from a few cycles to more
-// than one tick (up to 21385 cycles, with 16000 cycles per tick), so no
-// tolerance can separate them from a real defect, which also steps back
-// by about one tick; the platforms running on QEMU define 1.
-#if !defined(OS_TEST_HRCLOCK_BACKWARDS_REPORT_ONLY)
-#define OS_TEST_HRCLOCK_BACKWARDS_REPORT_ONLY 0
-#endif
-
-// ----------------------------------------------------------------------------
-
 namespace
 {
   uint32_t volatile tick_calls;
@@ -116,7 +100,7 @@ namespace
 
         timer tm{ "nt-tm", nested_func, nullptr, timer::periodic_initializer };
         tm.start (1);
-        sysclock.sleep_for (10);
+        sysclock.sleep_for (10 + extra_ticks);
         tm.stop ();
         result_t res = tm.stop ();
 
@@ -184,11 +168,17 @@ namespace
               }
           }
 
-#if OS_TEST_HRCLOCK_BACKWARDS_REPORT_ONLY
-        // This always passes; the values are only reported.
+#if defined(MICRO_OS_PLUS_DEVICE_QEMU_CORTEXM)
+        // QEMU raises the SysTick pending flag some time after the counter
+        // reloaded, so a read in between cannot detect the wrap, and the
+        // clock steps back. The steps measured range from a few cycles to
+        // more than one tick (up to 21385 cycles, with 16000 cycles per
+        // tick), so no tolerance can separate them from a real defect, which
+        // also steps back by about one tick. So this always passes, and the
+        // values are only reported.
         t.expect (mt::ge (backwards, 0U))
 #else
-        // The clock must never go backwards.
+        // The clock is exact, and must never go backwards.
         t.expect (mt::eq (backwards, 0U))
 #endif
             << "backwards steps, the largest" << largest_step << "cycles, of"
@@ -215,7 +205,8 @@ namespace
 
     // As for POSIX clock_nanosleep(), a sleep whose deadline already passed
     // must return at once. If each call suspended the thread until the next
-    // tick, the 50 calls would last at least 49 ticks.
+    // tick, the 50 calls would last at least 49 ticks. The limit allows for
+    // the duration of the calls, on a slow core.
     ts.test ("sleep_until(), passed deadline", [] (auto& t)
       {
         clock::timestamp_t deadline = sysclock.now ();
@@ -228,7 +219,8 @@ namespace
         clock::timestamp_t elapsed = sysclock.now () - begin;
 
         t.expect (mt::eq (completed, 50)) << "the results";
-        t.expect (mt::lt (elapsed, 25U)) << "the ticks";
+        t.expect (mt::le (elapsed, has_strict_timing ? 10U : 25U))
+            << "the ticks";
       });
 
     // As above, for the clock with an offset, which counts seconds. The second
@@ -243,8 +235,10 @@ namespace
 
         t.expect (mt::eq (res_first, result::ok)) << "the first call";
         t.expect (mt::eq (res_second, result::ok)) << "the second call";
-        t.expect (mt::lt (elapsed, clock_systick::frequency_hz / 2))
-            << "the ticks";
+        constexpr clock::timestamp_t max_elapsed
+            = has_strict_timing ? OS_INTEGER_TEST_STALL_TICKS
+                                : clock_systick::frequency_hz / 2;
+        t.expect (mt::le (elapsed, max_elapsed)) << "the ticks";
       });
   }
 } // namespace

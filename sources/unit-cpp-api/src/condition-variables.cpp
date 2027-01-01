@@ -130,12 +130,13 @@ namespace
       });
 
     // A signal consumed before the deadline must be reported as success, even
-    // if the mutex can be taken again only after the deadline.
+    // if the mutex can be taken again only after the deadline. The timeout
+    // must not expire before the signal, even if this thread is delayed.
     ts.test ("timed_wait() signalled before the deadline", [] (auto& t)
       {
         mutex mx{ "mx-tw" };
         condition_variable cv{ "cv-tw" };
-        timed_wait_args args{ &mx, &cv, 5, ENOTRECOVERABLE };
+        timed_wait_args args{ &mx, &cv, 5 + extra_ticks, ENOTRECOVERABLE };
 
         // Above the current thread, so it starts at once, locks the mutex
         // and blocks in timed_wait(), which releases the mutex.
@@ -293,8 +294,8 @@ namespace
     // The interrupt arrives after the deadline already passed, so the result
     // remains ETIMEDOUT.
     ts.test ("timed_wait(), interrupt() after the timeout", check_relock,
-             relock_event::timeout_interrupt, clock::duration_t{ 5 },
-             ETIMEDOUT);
+             relock_event::timeout_interrupt,
+             clock::duration_t{ 5 + extra_ticks }, ETIMEDOUT);
     // The priority of the waiter is raised above the ceiling of a protect
     // mutex while it waits; it must still get the mutex back.
     ts.test ("wait(), priority above the ceiling", check_relock,
