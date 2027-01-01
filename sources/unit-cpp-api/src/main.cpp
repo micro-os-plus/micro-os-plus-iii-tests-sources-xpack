@@ -38,6 +38,9 @@ namespace mt = micro_os_plus::micro_test_plus;
 #pragma clang diagnostic ignored "-Wc++98-compat-bind-to-temporary-copy"
 #pragma clang diagnostic ignored "-Wexit-time-destructors"
 #pragma clang diagnostic ignored "-Wglobal-constructors"
+// Clang 17 reports the constant indexes of `exit_threads`, which are in
+// range.
+#pragma clang diagnostic ignored "-Wunsafe-buffer-usage"
 #endif // defined(__clang__)
 
 // ----------------------------------------------------------------------------
