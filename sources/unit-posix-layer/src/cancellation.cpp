@@ -336,7 +336,12 @@ namespace
         pthread_t core_id{};
         core_thread* core = new (core_storage)
             core_thread{ "th-posix-self", note_self, &core_id };
-        rtos::sysclock.sleep_for (2);
+        // Wait until the thread has stored its identifier, which may take
+        // longer than a fixed delay; the limit prevents a hang.
+        for (int i = 0; i < 100 && core_id == pthread_t{}; ++i)
+          {
+            rtos::sysclock.sleep_for (1);
+          }
         int res = pthread_cancel (core_id);
         core->kill ();
         core->core_thread::~core_thread ();
