@@ -276,7 +276,9 @@ namespace
     clock_gettime (CLOCK_MONOTONIC, &t2);
     t.expect (res == PTHREAD_CANCELED) << "sleep cancelled";
     t.expect (mt::eq (cancel_stage, 1)) << "sleep ended early";
-    t.expect (mt::lt (diff_ms (t2, t1), 2000)) << "sleep took less than 2 s";
+    // The request is sent after about 10 ms, in a sleep of 5 s.
+    t.expect (mt::le (diff_ms (t2, t1), has_strict_timing ? 100 : 2000))
+        << "sleep was interrupted";
   }
 
   void
@@ -489,7 +491,9 @@ namespace
         t.expect (mt::eq (res_try, EBUSY)) << "mutex locked";
         t.expect (mt::eq (res_timed, 0)) << "cond_timedwait";
         // The timed wait, with a time out of 5 s, returned at once.
-        t.expect (mt::lt ((t1.tv_sec - t0.tv_sec), 2)) << "no wait";
+        t.expect (
+            mt::le (diff_ms (t1, t0), has_strict_timing ? max_late_ms : 2000))
+            << "no wait";
       });
   }
 

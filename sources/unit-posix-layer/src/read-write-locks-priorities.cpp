@@ -147,7 +147,7 @@ namespace
     writer.lock = &rw;
     pthread_t writer_thread
         = create_thread_at (t, normal - 2, rw_write, &writer);
-    rtos::sysclock.sleep_for (5);
+    rtos::sysclock.sleep_for (5 + extra_ticks);
 
     int res_nested = pthread_rwlock_tryrdlock (&rw);
     if (res_nested == 0)
@@ -285,7 +285,8 @@ namespace
     rw_call first;
     rw_call second;
     first.lock = second.lock = &rw;
-    first.hold_ticks = second.hold_ticks = 20;
+    // Both must still hold the lock when the writer tries to get it.
+    first.hold_ticks = second.hold_ticks = 20 + static_cast<int> (extra_ticks);
     pthread_rwlock_rdlock (&rw);
     pthread_t first_thread = create_thread_at (t, normal + 1, rw_read, &first);
     pthread_t second_thread
@@ -319,7 +320,7 @@ namespace
     victim.lock = &rw;
     pthread_t victim_thread
         = create_thread_at (t, normal - 1, rw_write, &victim);
-    rtos::sysclock.sleep_for (5);
+    rtos::sysclock.sleep_for (5 + extra_ticks);
     // The identifier is needed to kill the writer.
     t.require (victim.thread != nullptr) << "the writer to kill runs";
     victim.thread->kill ();
@@ -380,7 +381,7 @@ namespace
         "writer", rw_write, &victim, rtos::thread::initializer, allocator
       };
       // It has the same priority, and waits.
-      rtos::sysclock.sleep_for (5);
+      rtos::sysclock.sleep_for (5 + extra_ticks);
       writer.kill ();
       // It checks all the waiting threads.
       res_reader = run_at (t, current_priority () - 1, rw_try_read, rw);

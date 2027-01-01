@@ -91,6 +91,41 @@ extern micro_os_plus::micro_test_plus::runner tr;
 // ----------------------------------------------------------------------------
 
 /**
+ * @brief The ticks added to the delays and to the timeouts of the tests.
+ *
+ * @details
+ * QEMU, and a loaded host, may delay a tick, or deliver two in a row, so a
+ * thread may not do in time what a test expects. The value is zero on the
+ * physical boards, where the timings are exactly those written in the
+ * tests.
+ */
+constexpr os::rtos::clock::duration_t extra_ticks
+    = OS_INTEGER_TEST_EXTRA_TICKS;
+
+/**
+ * @brief True on the physical boards, where the timings must be strict.
+ *
+ * @details
+ * It selects between the strict limit of an elapsed time, and the one that
+ * also tolerates the stalls of QEMU and of a loaded host.
+ */
+constexpr bool has_strict_timing = (extra_ticks == 0);
+
+/**
+ * @brief The longest accepted delay after a deadline, in milliseconds.
+ *
+ * @details
+ * On the physical boards, one tick for the rounding of the duration, and
+ * the longest stall. Otherwise, it only shows that the wait did not last
+ * much longer than requested.
+ */
+constexpr long max_late_ms
+    = has_strict_timing
+          ? static_cast<long> ((1 + OS_INTEGER_TEST_STALL_TICKS) * 1000
+                               / os::rtos::clock_systick::frequency_hz)
+          : 180;
+
+/**
  * @brief Add milliseconds to a time.
  *
  * @param [in,out] t The time.

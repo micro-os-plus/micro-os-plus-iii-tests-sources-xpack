@@ -75,7 +75,7 @@ namespace
   void*
   late_func (void*)
   {
-    rtos::sysclock.sleep_for (20);
+    rtos::sysclock.sleep_for (20 + extra_ticks);
     thread_flag = 1;
     return nullptr;
   }
@@ -184,11 +184,16 @@ namespace
         pthread_t th;
         thread_flag = 0;
         pthread_create (&th, nullptr, late_func, nullptr);
-        t.expect (mt::eq (pthread_detach (th), 0)) << "detach";
-        t.expect (mt::eq (pthread_detach (th), EINVAL)) << "detach again";
-        t.expect (mt::eq (pthread_join (th, nullptr), EINVAL))
-            << "join detached";
+        // Checked later, since the thread must not end before the last call,
+        // and writing the report takes time.
+        int res_detach = pthread_detach (th);
+        int res_again = pthread_detach (th);
+        int res_join = pthread_join (th, nullptr);
         wait_late_thread ();
+
+        t.expect (mt::eq (res_detach, 0)) << "detach";
+        t.expect (mt::eq (res_again, EINVAL)) << "detach again";
+        t.expect (mt::eq (res_join, EINVAL)) << "join detached";
       });
 
     // As above, detached at the creation. The records of the detached threads
@@ -201,11 +206,12 @@ namespace
         pthread_attr_init (&attr);
         pthread_attr_setdetachstate (&attr, PTHREAD_CREATE_DETACHED);
         thread_flag = 0;
-        t.expect (mt::eq (pthread_create (&th, &attr, late_func, nullptr), 0))
-            << "create detached";
-        t.expect (mt::eq (pthread_join (th, nullptr), EINVAL))
-            << "join, detached by the attributes";
+        int res_create = pthread_create (&th, &attr, late_func, nullptr);
+        int res_join = pthread_join (th, nullptr);
         wait_late_thread ();
+        t.expect (mt::eq (res_create, 0)) << "create detached";
+        t.expect (mt::eq (res_join, EINVAL))
+            << "join, detached by the attributes";
         t.expect (
             mt::eq (pthread_create (&th, nullptr, return_func, &token), 0))
             << "create, after a detached thread";

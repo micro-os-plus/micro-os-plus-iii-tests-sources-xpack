@@ -102,7 +102,8 @@ namespace
         clock_gettime (CLOCK_MONOTONIC, &t2);
         // A little less than the 30 ms, since the two clocks are read
         // separately.
-        t.expect (mt::ge (diff_ms (t2, t1), 25)) << "sem_timedwait waited";
+        t.expect (mt::ge (diff_ms (t2, t1), has_strict_timing ? 29 : 25))
+            << "sem_timedwait waited";
 
         clock_gettime (CLOCK_MONOTONIC, &abstime);
         add_ms (abstime, 20);

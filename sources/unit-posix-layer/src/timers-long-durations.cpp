@@ -76,7 +76,7 @@ namespace
         }
     }
     // Let the woken threads run.
-    rtos::sysclock.sleep_for (10);
+    rtos::sysclock.sleep_for (10 + extra_ticks);
   }
 
   volatile int long_count = 0;
@@ -235,7 +235,7 @@ namespace
         pthread_t th{};
         long_sleep_result = -1;
         pthread_create (&th, nullptr, long_sleeper, nullptr);
-        rtos::sysclock.sleep_for (10);
+        rtos::sysclock.sleep_for (10 + extra_ticks);
         advance_days (50);
         t.expect (mt::eq (long_sleep_result, -1))
             << "long sleep after 50 days";

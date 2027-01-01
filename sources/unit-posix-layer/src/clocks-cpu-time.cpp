@@ -64,6 +64,15 @@ namespace
   constexpr int64_t tick_microseconds
       = 1000000 / rtos::clock_systick::frequency_hz;
 
+  // Of the ten ticks of spinning, the first may be partly elapsed, so about
+  // nine are measured. On QEMU, whose high resolution clock is not exact, and
+  // on a loaded host, only half of them are required.
+  constexpr int64_t least_spun_ticks = has_strict_timing ? 8 : 5;
+
+  // A sleep must not be charged to the thread, except for entering and leaving
+  // it.
+  constexpr int64_t most_slept_ticks = has_strict_timing ? 2 : 5;
+
   void
   spin_for_ticks (unsigned int ticks)
   {
@@ -101,11 +110,9 @@ namespace
         rtos::sysclock.sleep_for (10);
         const int64_t slept = microseconds (CLOCK_THREAD_CPUTIME_ID);
         t.expect (mt::ge (start, 0)) << "cpu time, readable";
-        // At least half of the ten ticks, to tolerate a loaded host.
-        t.expect (mt::gt (spun - start, 5 * tick_microseconds))
+        t.expect (mt::gt (spun - start, least_spun_ticks * tick_microseconds))
             << "cpu time, running";
-        // A sleep must not be charged to the thread.
-        t.expect (mt::lt (slept - spun, 5 * tick_microseconds))
+        t.expect (mt::lt (slept - spun, most_slept_ticks * tick_microseconds))
             << "cpu time, sleeping";
       });
 
@@ -178,7 +185,7 @@ namespace
         t.expect (mt::ne (other, own)) << "distinct clocks";
         const int64_t used = microseconds (other);
         rtos::sysclock.sleep_for (5);
-        t.expect (mt::gt (used, 5 * tick_microseconds))
+        t.expect (mt::gt (used, least_spun_ticks * tick_microseconds))
             << "other thread, used";
         // The clock of a blocked thread does not advance.
         t.expect (mt::eq (microseconds (other), used))

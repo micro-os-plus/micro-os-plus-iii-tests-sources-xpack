@@ -68,7 +68,8 @@ namespace
   slow_callback (sigval)
   {
     callback_started = 1;
-    rtos::sysclock.sleep_for (20);
+    // Long enough for the timer to be deleted meanwhile.
+    rtos::sysclock.sleep_for (20 + extra_ticks);
     callback_ended = 1;
   }
 
@@ -167,7 +168,7 @@ namespace
           }
         const int res = timer_delete (id);
         const int ended = callback_ended;
-        rtos::sysclock.sleep_for (50);
+        rtos::sysclock.sleep_for (50 + 2 * extra_ticks);
 
         t.expect (mt::eq (res, 0)) << "delete during callback";
         // The function was still in its sleep.

@@ -72,9 +72,9 @@ namespace
         int res = nanosleep (&rq, nullptr);
         long d = elapsed_ms (start);
         t.expect (mt::eq (res, 0)) << "nanosleep";
-        // Never shorter; the upper limit allows for a loaded host.
+        // Never shorter, nor much longer.
         t.expect (mt::ge (d, 20)) << "nanosleep duration";
-        t.expect (mt::lt (d, 200)) << "nanosleep duration";
+        t.expect (mt::le (d, 20 + max_late_ms)) << "nanosleep duration";
 
         timespec zero = { 0, 0 };
         // A zero time is valid.
@@ -103,7 +103,7 @@ namespace
         long d = elapsed_ms (start);
         t.expect (mt::eq (res, 0)) << "clock_nanosleep relative";
         t.expect (mt::ge (d, 20)) << "relative duration";
-        t.expect (mt::lt (d, 200)) << "relative duration";
+        t.expect (mt::le (d, 20 + max_late_ms)) << "relative duration";
       });
 
     // As above, sleeping until a time of the monotonic clock.
@@ -120,12 +120,13 @@ namespace
         // One millisecond less, since the start was read before the deadline
         // was computed.
         t.expect (mt::ge (d, 19)) << "absolute duration";
-        t.expect (mt::lt (d, 200)) << "absolute duration";
+        t.expect (mt::le (d, 20 + max_late_ms)) << "absolute duration";
       });
 
     // POSIX: if the absolute time already passed, clock_nanosleep() returns
     // immediately. If each call lasted until the next tick (1 ms), the 100
-    // calls would last at least 99 ms.
+    // calls would last at least 99 ms. The limit allows for the duration of
+    // the calls, on a slow core.
     ts.test_each ("clock_nanosleep(), passed time, clock",
                   { __posix_to_clockid (CLOCK_MONOTONIC),
                     __posix_to_clockid (CLOCK_REALTIME) },
@@ -144,7 +145,7 @@ namespace
           }
         long d = elapsed_ms (start);
         t.expect (mt::eq (completed, 100)) << "the results";
-        t.expect (mt::lt (d, 50)) << "the duration";
+        t.expect (mt::le (d, has_strict_timing ? 20 : 50)) << "the duration";
       });
 
     // clock_nanosleep() returns the error instead of setting errno; an unknown

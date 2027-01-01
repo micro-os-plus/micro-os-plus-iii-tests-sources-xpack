@@ -125,7 +125,7 @@ namespace
   native_joined_func (void* arg)
   {
     *static_cast<pthread_t*> (arg) = pthread_self ();
-    rtos::sysclock.sleep_for (20);
+    rtos::sysclock.sleep_for (20 + extra_ticks);
     return arg;
   }
 
@@ -208,7 +208,7 @@ namespace
             native_thread{ "th-posix-native", native_func, &call };
         if (end == native_end::is_killed)
           {
-            rtos::sysclock.sleep_for (5);
+            rtos::sysclock.sleep_for (5 + extra_ticks);
             th->kill ();
           }
         else
@@ -240,7 +240,7 @@ namespace
     pthread_t self{};
     native_thread* th = new (native_storage)
         native_thread{ "th-posix-native", native_joined_func, &self };
-    rtos::sysclock.sleep_for (5);
+    rtos::sysclock.sleep_for (5 + extra_ticks);
     void* value = nullptr;
     t.expect (mt::eq (pthread_join (self, &value), 0))
         << "join a native thread";
@@ -286,7 +286,7 @@ namespace
     const std::size_t allocated = allocated_bytes ();
     pthread_t th{};
     int res_create = pthread_create (&th, nullptr, killed_func, &victim);
-    rtos::sysclock.sleep_for (5);
+    rtos::sysclock.sleep_for (5 + extra_ticks);
     // The thread stores its identifier, which is needed to kill it.
     t.require (victim != nullptr) << "the thread to kill runs";
     victim->kill ();

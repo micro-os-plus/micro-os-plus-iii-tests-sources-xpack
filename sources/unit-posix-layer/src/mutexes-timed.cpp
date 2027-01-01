@@ -145,8 +145,7 @@ namespace
         t.expect (mt::eq (res, ETIMEDOUT)) << "result";
         t.expect (mt::ge (diff_ms (after, abstime), 0))
             << "not earlier than the deadline";
-        // The upper limit allows for a loaded host.
-        t.expect (mt::lt (diff_ms (after, abstime), 100))
+        t.expect (mt::le (diff_ms (after, abstime), max_late_ms))
             << "not much later than the deadline";
       });
 
@@ -169,7 +168,7 @@ namespace
         t.expect (mt::eq (res, 0)) << "result";
         // A shorter time would show that the lock succeeded while the mutex
         // was still held.
-        t.expect (mt::ge (diff_ms (after, now), 100))
+        t.expect (mt::ge (diff_ms (after, now), has_strict_timing ? 290 : 100))
             << "waited for the holder";
       });
 

@@ -70,14 +70,14 @@ namespace
         timespec t1;
         timespec t2;
 
-        t.expect (mt::eq (clock_gettime (CLOCK_MONOTONIC, &t1), 0))
-            << "gettime monotonic";
+        // Checked later, since writing the report takes time.
+        int res = clock_gettime (CLOCK_MONOTONIC, &t1);
         rtos::sysclock.sleep_for (20);
         clock_gettime (CLOCK_MONOTONIC, &t2);
         long d = diff_ms (t2, t1);
-        // A wide range, to tolerate a loaded host.
+        t.expect (mt::eq (res, 0)) << "gettime monotonic";
         t.expect (mt::ge (d, 19)) << "monotonic advances";
-        t.expect (mt::lt (d, 200)) << "monotonic advances";
+        t.expect (mt::le (d, 20 + max_late_ms)) << "monotonic advances";
         fails_with (t, clock_settime (CLOCK_MONOTONIC, &t1) == -1, EINVAL,
                     "settime monotonic");
       });

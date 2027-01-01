@@ -166,7 +166,8 @@ namespace
     const int ms = wait_while_clock_set (
         kind, 3, 1000, kind == wait_kind::sleep ? 0 : ETIMEDOUT, t);
     // The deadline is 3 s away, and the clock is moved past it after 30 ms.
-    t.expect (mt::lt (ms, 1000)) << "expired when the clock was set forward";
+    t.expect (mt::le (ms, has_strict_timing ? 30 + max_late_ms : 1000))
+        << "expired when the clock was set forward";
   }
 
   // Backwards: the deadline is later.
@@ -177,7 +178,8 @@ namespace
     const int ms
         = wait_while_clock_set (wait_kind::semaphore, 1, -1, ETIMEDOUT, t);
     // The deadline, 1 s away, is moved 1 s further.
-    t.expect (mt::gt (ms, 1500)) << "delayed when the clock was set back";
+    t.expect (mt::ge (ms, has_strict_timing ? 1990 : 1500))
+        << "delayed when the clock was set back";
   }
 
   void

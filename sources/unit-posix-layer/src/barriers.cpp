@@ -101,7 +101,7 @@ namespace
         th[i] = create_thread_at (t, current_priority () - 1, leave_waiter,
                                   &core[i], test_stacks[i]);
       }
-    rtos::sysclock.sleep_for (5);
+    rtos::sysclock.sleep_for (5 + extra_ticks);
     // The identifiers, stored by the waiters, show that both of them reached
     // the barrier.
     t.require (core[0] != nullptr && core[1] != nullptr) << "the waiters run";
@@ -128,8 +128,14 @@ namespace
     // destruction must wait for them.
     t.expect (mt::eq (res_destroy, 0)) << "destroy at once";
     // The counter, sampled when pthread_barrier_destroy() returned, shows how
-    // many waiters had left by then; a killed one never counts.
-    t.expect (mt::eq (left, is_killed ? 1 : 2)) << "the waiters left";
+    // many waiters had left by then; a killed one never counts. On QEMU, and
+    // on a host, a delayed tick may resume this thread after the last waiter
+    // left the barrier, but before it was counted.
+    const int expected = is_killed ? 1 : 2;
+    t.expect (
+        mt::all_of (mt::ge (left, has_strict_timing ? expected : expected - 1),
+                    mt::le (left, expected)))
+        << "the waiters left";
   }
 
   void

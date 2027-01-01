@@ -251,7 +251,8 @@ namespace
       });
 
     // A timer must never expire early. It is armed for 5 ms at the start of a
-    // tick, and the remaining time is read at once.
+    // tick, and the remaining time is read at once; the ticks which occur
+    // between the two are added to it.
     ts.test ("Relative time, not early", [] (auto& t)
       {
         timer_t id;
@@ -264,12 +265,16 @@ namespace
         its.it_interval.tv_nsec = 5000000;
         itimerspec left{};
         rtos::sysclock.sleep_for (1); // Start of a tick.
+        const auto begin = rtos::sysclock.now ();
         timer_settime (id, 0, &its, nullptr);
         timer_gettime (id, &left);
+        const long elapsed_ns
+            = static_cast<long> ((rtos::sysclock.now () - begin) * 1000000000
+                                 / rtos::clock_systick::frequency_hz);
         t.expect (mt::eq (left.it_value.tv_sec, 0))
             << "relative timer not early";
         // More than 5 ms remain, since a tick is added.
-        t.expect (mt::gt (left.it_value.tv_nsec, 5000000))
+        t.expect (mt::gt (left.it_value.tv_nsec + elapsed_ns, 5000000))
             << "relative timer not early";
         t.expect (mt::eq (left.it_interval.tv_nsec, 5000000))
             << "interval not changed";

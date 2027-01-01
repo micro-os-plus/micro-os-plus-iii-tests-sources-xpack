@@ -71,7 +71,7 @@ namespace
         rtos::sysclock.sleep_for (1);
       }
     // Let the thread block.
-    rtos::sysclock.sleep_for (10);
+    rtos::sysclock.sleep_for (10 + extra_ticks);
   }
 
   // Unlocks the mutex which the condition wait re-locked.
@@ -174,7 +174,7 @@ namespace
     pthread_t th = create_thread_at (
         t, static_cast<int> (rtos::thread::priority::below_normal),
         interrupted_wait_thread, is_barrier ? nullptr : &cancel_marker);
-    rtos::sysclock.sleep_for (10);
+    rtos::sysclock.sleep_for (10 + extra_ticks);
     // The thread waits, with the flag held back; if it spins instead,
     // clear the flag, to rescue it.
     rtos::thread* native = defect_native;
